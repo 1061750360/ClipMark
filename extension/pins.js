@@ -99,9 +99,14 @@
     .shortcut-setting>span:first-of-type{flex:1;min-width:0}
     .shortcut-actions{display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex:none}
     .shortcut-row{display:flex;align-items:center;gap:6px}
-    .shortcut-input{width:132px;height:28px;padding:0 6px;margin:0;border:1px solid #d7d1e6;border-radius:7px;background:#faf9fd;color:#25243b;font:600 11px/1.4 ui-monospace,Consolas,monospace;text-align:center;cursor:pointer}
-    .shortcut-input.capturing{border-color:#603bd5;background:#f3efff;color:#5830cc}
+    .shortcut-input{position:absolute;inset:0;width:100%;height:100%;padding:0 6px;margin:0;border:1px solid #d7d1e6;border-radius:7px;background:#faf9fd;color:transparent;caret-color:transparent;font:600 11px/1.4 ui-monospace,Consolas,monospace;text-align:center;cursor:pointer}
+    .shortcut-input.capturing{border-color:#603bd5;background:#f3efff;color:#5830cc;caret-color:#5830cc}
     .shortcut-input.is-conflict{border-color:#c83e5c;background:#fff2f5;color:#a32f4c}
+    .shortcut-keycap{position:relative;display:inline-flex;min-width:132px;min-height:28px}
+    .shortcut-keys[hidden]{display:none}
+    .shortcut-keys{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:3px;pointer-events:none}
+    .shortcut-keys kbd{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 6px;border:1px solid #cfc8e2;border-bottom-width:2px;border-radius:5px;background:linear-gradient(#fff,#f2eff9);color:#25243b;font:600 11px/1 ui-monospace,Consolas,monospace;box-shadow:0 1px 0 #e4e0ed}
+    .shortcut-input.is-conflict+.shortcut-keys kbd{border-color:#c83e5c;background:#fff2f5;color:#a32f4c}
     .shortcut-reset{border:1px solid #e4e0ed;border-radius:6px;background:#fff;color:#5540a0;padding:4px 6px;font-size:11px;cursor:pointer}
     .shortcut-reset:disabled{opacity:.45;cursor:default}
     .shortcut-message{margin:0;color:#a32f4c;text-align:right;max-width:220px}

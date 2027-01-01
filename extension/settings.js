@@ -95,14 +95,18 @@
     return code
   }
 
-  function formatShortcut(value) {
+  function shortcutKeys(value) {
     const parsed = parseShortcut(value)
-    if (!parsed) return ''
+    if (!parsed) return []
     return modifierOrder.filter(name=>parsed.mods.has(name)).map(name=>{
       if (name==='Mod') return mac ? '⌘' : 'Ctrl'
       if (name==='Meta') return mac ? '⌘' : 'Win'
       return name
-    }).concat(formatKey(parsed.code)).join('+')
+    }).concat(formatKey(parsed.code))
+  }
+
+  function formatShortcut(value) {
+    return shortcutKeys(value).join('+')
   }
 
   function eventShortcut(e) {
@@ -268,15 +272,27 @@
       container.append(displayContainer,heading,note,shortcutsContainer)
     }
     const shortcutInputs = new Map()
+    const keycapEls = new Map()
     const conflictRows = new Set()
     let capture = null
+
+    function drawKeycaps(key) {
+      const caps = keycapEls.get(key)
+      if (!caps) return
+      caps.replaceChildren(...shortcutKeys(values[key]).map(label=>{
+        const kbd = document.createElement('kbd')
+        kbd.textContent = label
+        return kbd
+      }))
+    }
 
     function refreshShortcuts() {
       for (const option of shortcutOptions) {
         const input = shortcutInputs.get(option.key)
         if (!input || input===capture?.input) continue
         input.value = formatShortcut(values[option.key])
-        const reset = input.parentElement.querySelector('.shortcut-reset')
+        drawKeycaps(option.key)
+        const reset = input.closest('.shortcut-row')?.querySelector('.shortcut-reset')
         reset.disabled = values[option.key]===option.defaultValue
       }
       for (const key of conflictRows) {
@@ -295,6 +311,7 @@
       const {key,input,message} = capture
       capture = null
       input.classList.remove('capturing')
+      keycapEls.get(key).hidden = false
       message.textContent = ''
       input.value = formatShortcut(values[key])
       refreshShortcuts()
@@ -355,21 +372,31 @@
         message.id = option.key+'-message'
         message.setAttribute('aria-live','polite')
         control.setAttribute('aria-describedby',description.id+' '+message.id)
+        const keycaps = document.createElement('span')
+        keycaps.className = 'shortcut-keys'
+        keycaps.setAttribute('aria-hidden','true')
+        const keycapWrap = document.createElement('span')
+        keycapWrap.className = 'shortcut-keycap'
+        keycapWrap.append(control,keycaps)
+        keycapEls.set(option.key,keycaps)
+        drawKeycaps(option.key)
         const rowActions = document.createElement('span')
         rowActions.className = 'shortcut-row'
-        rowActions.append(control,reset)
+        rowActions.append(keycapWrap,reset)
         actions.append(rowActions,message)
         row.append(actions)
         shortcutInputs.set(option.key,control)
         subscribe(settings=>{
           if (capture?.input===control) return
           control.value = formatShortcut(settings[option.key])
+          drawKeycaps(option.key)
           reset.disabled = settings[option.key]===option.defaultValue
         })
         control.onfocus = ()=>{
           stopCapture()
           capture = {key:option.key,input:control,message}
           control.classList.add('capturing')
+          keycaps.hidden = true
           message.textContent = '请按下组合键，点击外部取消。'
           control.value = '录制中…'
         }
