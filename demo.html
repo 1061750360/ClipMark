@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ClipMark 试用 · 工作台</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#1b2932;font:15px/1.7 system-ui,"Microsoft YaHei",sans-serif}
+main{width:min(690px,90%);margin:6vh 0 0 5vw}
+header,article,section{display:flex;align-items:center;justify-content:space-between;gap:15px}
+header{font-weight:700;font-size:19px;border-bottom:1px solid #d7dfe4;padding-bottom:19px}
+span{font-size:13px;color:#59707c}h1{font-size:34px;letter-spacing:-1px;margin:36px 0 8px}
+p{margin:0 0 34px;color:#596d76}button{background:#096e60;color:white;padding:11px 18px;border:none;border-radius:9px;font:inherit;cursor:pointer}
+article{background:white;padding:22px;margin:12px 0;border-radius:14px;border:1px solid #e1e7ea}
+article button{color:#106357;background:#edf7f4;font-size:14px}
+strong{display:block;font-size:17px}small{color:#6d7e89}
+</style>
+<main>
+<header>◈　Studio / 工作台 <span>ClipMark　·　交互演示</span></header>
+<h1>试着给页面提两条建议</h1>
+<p>点一下标题，在旁边的小窗里写“字号改为 28px”。再点「新建项目」，写“按钮改为深蓝色”。<br>用 ClipMark 工具条复制，按 Alt+Shift+M 切换标注和浏览。</p>
+<section><h2>最近项目</h2><button data-testid="create-project" onclick="this.textContent='已创建'">＋ 新建项目</button></section>
+<article><div><strong>春季画册</strong><small>品牌设计　·　今天更新</small></div><button>查看详情 →</button></article>
+<article><div><strong>移动端首页</strong><small>界面设计　·　昨天更新</small></div><button>查看详情 →</button></article>
+<article><div><strong>产品摄影</strong><small>素材整理　·　周一更新</small></div><button>查看详情 →</button></article>
+</main>
+<script>
+document.querySelectorAll('article button').forEach(b=>b.onclick=()=>b.closest('article').querySelector('small').toggleAttribute('hidden'))
+</script>
+<script src="extension/pins.js"></script>
+</html>
