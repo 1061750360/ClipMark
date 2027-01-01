@@ -80,3 +80,51 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
   }).then(records=>respond({ok:true,records}),()=>respond({ok:false}))
   return true
 })
+
+chrome.runtime.onMessage.addListener((message,sender,respond)=>{
+  if (!sender.tab) return
+  if (message?.type!=='clipmark:history') return
+  const {url,action,items,batchId,itemId} = message
+  const key = 'annotations:'+url
+  const historyKey = 'history:'+url
+  enqueue(pageWrites,key,async()=>{
+    if (action==='get') return (await chrome.storage.local.get(historyKey))[historyKey] || []
+    if (action==='archive') {
+      const batches = (await chrome.storage.local.get(historyKey))[historyKey] || []
+      batches.unshift({id:crypto.randomUUID(),time:new Date().toISOString(),items})
+      await chrome.storage.local.set({[historyKey]:batches})
+      await chrome.storage.local.remove(key)
+      return batches
+    }
+    const batches = (await chrome.storage.local.get(historyKey))[historyKey] || []
+    const batch = batches.find(entry=>entry.id===batchId)
+    if (!batch) return batches
+    let records = null
+    if (action==='remove') {
+      batches.splice(batches.indexOf(batch),1)
+    } else if (action==='restore') {
+      records = (await chrome.storage.local.get(key))[key] || []
+      const ids = new Set(records.map(record=>record.id))
+      records.push(...batch.items.filter(item=>!ids.has(item.id)))
+      batches.splice(batches.indexOf(batch),1)
+    } else if (action==='restoreItem') {
+      const index = batch.items.findIndex(item=>item.id===itemId)
+      if (index>=0) {
+        const [item] = batch.items.splice(index,1)
+        records = (await chrome.storage.local.get(key))[key] || []
+        const existing = records.findIndex(record=>record.id===item.id)
+        if (existing<0) records.push(item)
+        else records[existing] = item
+      }
+    }
+    if (records) {
+      if (records.length) await chrome.storage.local.set({[key]:records})
+      else await chrome.storage.local.remove(key)
+    }
+    if (!batch.items.length && batches.includes(batch)) batches.splice(batches.indexOf(batch),1)
+    if (batches.length) await chrome.storage.local.set({[historyKey]:batches})
+    else await chrome.storage.local.remove(historyKey)
+    return batches
+  }).then(batches=>respond({ok:true,batches}),()=>respond({ok:false}))
+  return true
+})

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ClipMark · 页面批注",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "选中页面元素，记录修改需求，复制为 Markdown。",
   "permissions": ["activeTab", "scripting", "storage"],
   "background": { "service_worker": "worker.js" },
