@@ -13,7 +13,7 @@ function enqueue(operations,key,operation) {
 }
 
 function inject(tabId) {
-  return chrome.scripting.executeScript({target:{tabId},files:['pins.js']})
+  return chrome.scripting.executeScript({target:{tabId},files:['settings.js','pins.js']})
 }
 
 function toggle(tab) {
@@ -56,10 +56,19 @@ chrome.tabs.onRemoved.addListener(tabId=>{
 })
 
 chrome.runtime.onMessage.addListener((message,sender,respond)=>{
-  if (!sender.tab || message?.type!=='clipmark:annotations') return
-  const {url,id,record} = message
+  if (!sender.tab) return
+  if (message?.type==='clipmark:open-settings') {
+    chrome.runtime.openOptionsPage().then(()=>respond({ok:true}),()=>respond({ok:false}))
+    return true
+  }
+  if (message?.type!=='clipmark:annotations') return
+  const {url,id,record,clearPage} = message
   const key = 'annotations:'+url
   enqueue(pageWrites,key,async()=>{
+    if (clearPage) {
+      await chrome.storage.local.remove(key)
+      return
+    }
     const records = (await chrome.storage.local.get(key))[key] || []
     if (!id) return records
     const index = records.findIndex(item=>item.id===id)
