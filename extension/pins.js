@@ -27,6 +27,7 @@
     annotate:'M3 13l.8-3 7.2-7.2a1.4 1.4 0 0 1 2 2L5.8 12 3 13z M9.8 4.4l1.8 1.8',
     browse:'M2 8c2-3.2 4-4.5 6-4.5S12 4.8 14 8c-2 3.2-4 4.5-6 4.5S4 11.2 2 8z M8 6.4c-.9 0-1.6.7-1.6 1.6s.7 1.6 1.6 1.6 1.6-.7 1.6-1.6-.7-1.6-1.6-1.6z',
     copy:'M5.5 5.5V3h8v8h-2.5 M3 5.5h8v8H3z',
+    text:'M3.5 3.5h9 M8 3.5v9 M6 12.5h4',
     check:'M8 2.6c3 0 5.4 2.4 5.4 5.4S11 13.4 8 13.4 2.6 11 2.6 8 5 2.6 8 2.6z M5.4 8.2l1.8 1.8 3.4-3.6',
     unfold:'M4 6.2l4 4 4-4',
     fold:'M4 9.8l4-4 4 4'
@@ -56,6 +57,7 @@
     .marks.browsing{--outline:#a58ad9;--pin:#e7dcff;--number:#51358c}
     .box,.region{position:absolute;border:2px solid var(--outline);border-radius:3px;pointer-events:none}
     .box{background:#7454ff18}
+    .sel{position:absolute;background:#7454ff38;border-radius:2px;pointer-events:none}
     .pin{position:absolute;top:0;left:0;pointer-events:auto;border:2px solid white;border-radius:50%;background:var(--pin);color:var(--number);font:bold 12px system-ui;width:25px;height:25px;padding:0;box-shadow:0 2px 7px #30234640}
     .pin::after{content:"";position:absolute;top:50%;left:50%;width:10px;height:10px;background:var(--pin);clip-path:path("M 0 0 Q 5 1 8 3.5 Q 10 5 8 6.5 Q 5 9 0 10 Z");transform:translate(-50%,-50%) rotate(var(--pin-angle,90deg)) translateX(13px);pointer-events:none}
     .browsing .pin,.pairing .pin{pointer-events:none}
@@ -171,6 +173,7 @@
   let clearingPage, clearConfirmationPage
   let archivingPage, historyView = false, historyBatches = []
   const undoStack = []
+  let selecting, textPicked
   let activeTarget = 0, pairing = false
   const loadedPages = new Set()
   const pendingWrites = new Map()
@@ -189,6 +192,7 @@
   const marks = add(root,'div','marks')
   const regions = add(marks,'div')
   const box = add(marks,'div','box')
+  const selBoxes = add(marks,'div')
   const pins = add(marks,'div')
   const panel = add(root,'aside')
   const header = add(panel,'header')
@@ -413,6 +417,124 @@
       style:[css.display,css.fontSize,css.color,css.backgroundColor,css.padding,css.borderRadius].join(' / ')}
   }
 
+  const maxQuoteLength = 400
+  const contextLength = 40
+  function textOf(el) {
+    const walker = document.createTreeWalker(el,NodeFilter.SHOW_TEXT,{acceptNode:node=>
+      node.parentElement?.closest('script,style,clipmark-overlay') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT})
+    let full = ''
+    const nodes = []
+    while (walker.nextNode()) {
+      if (!walker.currentNode.data.length) continue
+      nodes.push({node:walker.currentNode,start:full.length})
+      full += walker.currentNode.data
+    }
+    return {full,nodes}
+  }
+  function offsetOf(nodes,node,offset) {
+    for (const entry of nodes) {
+      if (entry.node===node) return entry.start+offset
+    }
+    return null
+  }
+  function rangeFromOffsets(nodes,start,end) {
+    const range = document.createRange()
+    let opened = false
+    for (const {node,start:nodeStart} of nodes) {
+      const nodeEnd = nodeStart+node.data.length
+      if (!opened && start<nodeEnd) {
+        range.setStart(node,clamp(start-nodeStart,0,node.data.length))
+        opened = true
+      }
+      if (opened && end<=nodeEnd) {
+        range.setEnd(node,clamp(end-nodeStart,0,node.data.length))
+        return range
+      }
+    }
+    return null
+  }
+  function caretPoint(x,y) {
+    const previous = host.style.getPropertyValue('display')
+    host.style.setProperty('display','none','important')
+    let range = null
+    try {
+      if (document.caretRangeFromPoint) {
+        range = document.caretRangeFromPoint(x,y)
+      } else if (document.caretPositionFromPoint) {
+        const position = document.caretPositionFromPoint(x,y)
+        if (position?.offsetNode) {
+          range = document.createRange()
+          range.setStart(position.offsetNode,position.offset)
+        }
+      }
+    } catch {
+      range = null
+    }
+    host.style.setProperty('display',previous,'important')
+    return range
+  }
+  function captureText(range) {
+    let el = range.commonAncestorContainer
+    if (el.nodeType===3) el = el.parentElement
+    if (!el?.isConnected || el===host || el===document.documentElement) return null
+    const {full,nodes} = textOf(el)
+    let start = offsetOf(nodes,range.startContainer,range.startOffset)
+    let end = offsetOf(nodes,range.endContainer,range.endOffset)
+    if (start===null || end===null || start===end) {
+      const text = range.toString()
+      const index = text ? full.indexOf(text) : -1
+      if (index<0) return null
+      start = index
+      end = index+text.length
+    }
+    if (start>end) [start,end] = [end,start]
+    if (end-start>maxQuoteLength) end = start+maxQuoteLength
+    const quote = full.slice(start,end)
+    if (!quote.trim()) return null
+    const located = rangeFromOffsets(nodes,start,end)
+    if (!located) return null
+    const rect = located.getBoundingClientRect()
+    const css = getComputedStyle(el)
+    return {el, selector:selector(el), tag:el.localName, quote, range:located,
+      before:full.slice(Math.max(0,start-contextLength),start),
+      after:full.slice(end,Math.min(full.length,end+contextLength)),
+      offsets:[start,end],
+      view:[innerWidth,innerHeight], scroll:[Math.round(scrollX), Math.round(scrollY)],
+      rect:[rect.x,rect.y,rect.width,rect.height].map(Math.round),
+      style:[css.display,css.fontSize,css.color,css.backgroundColor,css.padding,css.borderRadius].join(' / ')}
+  }
+  function resolveTextTarget(target) {
+    delete target.el
+    delete target.range
+    const matches = document.querySelectorAll(target.selector)
+    if (matches.length!==1 || matches[0].localName!==target.tag || matches[0]===host) return
+    const el = matches[0]
+    const {full,nodes} = textOf(el)
+    let start = -1
+    let end = -1
+    if (target.offsets && full.slice(target.offsets[0],target.offsets[1])===target.quote) {
+      start = target.offsets[0]
+      end = target.offsets[1]
+    }
+    if (start<0) {
+      const context = target.before+target.quote+target.after
+      let index = full.indexOf(context)
+      if (index>=0) start = index+target.before.length
+      else index = full.indexOf(target.quote)
+      if (start<0 && index>=0) start = index
+      if (start>=0) end = start+target.quote.length
+    }
+    if (start<0 || end<0) return
+    const range = rangeFromOffsets(nodes,start,end)
+    if (!range) return
+    target.el = el
+    target.range = range
+  }
+  function targetRect(target) {
+    if (target.quote) return target.range?.getBoundingClientRect() || null
+    return target.el?.getBoundingClientRect() || null
+  }
+
   function pageCopy(item,target) {
     const el = target.el
     if (!include.checked || !live(item,target)) return
@@ -452,7 +574,7 @@
     positionToolbar()
   }
   function saveItem(item,remove=false) {
-    const data = {...item,targets:item.targets.map(({el,...target})=>target)}
+    const data = {...item,targets:item.targets.map(({el,range,...target})=>target)}
     const save = annotations(item.url,item.id,!remove && hasContent(item)?data:null)
     pendingWrites.set(item.id,save)
     updateStorageStatus()
@@ -469,6 +591,14 @@
     if (item.url!==pageUrl()) return
     for (const target of item.targets) {
       if (target.el?.isConnected) continue
+      if (target.quote) {
+        try {
+          resolveTextTarget(target)
+        } catch {
+          // Keep the original quote available even if the page has changed.
+        }
+        continue
+      }
       try {
         const matches = document.querySelectorAll(target.selector)
         if (matches.length===1 && matches[0].localName===target.tag && matches[0]!==host) target.el = matches[0]
@@ -676,7 +806,7 @@
     }
     archivingPage = url
     allDone.disabled = true
-    const plain = archiving.map(item=>({...item,targets:item.targets.map(({el,...target})=>target)}))
+    const plain = archiving.map(item=>({...item,targets:item.targets.map(({el,range,...target})=>target)}))
     try {
       await historyOps({action:'archive',items:plain})
       items.forEach(item=>{
@@ -857,7 +987,7 @@
   }
   function pushUndo(item,index) {
     if (!hasContent(item)) return
-    undoStack.push({item:{...item,targets:item.targets.map(({el,...target})=>target)},index})
+    undoStack.push({item:{...item,targets:item.targets.map(({el,range,...target})=>target)},index})
     if (undoStack.length>5) undoStack.shift()
     updateUndoButton()
   }
@@ -911,7 +1041,10 @@
         lines.push(referenceLines({
           元素:target.tag,
           CSS选择器:target.selector,
-          文案:pageCopy(item,target),
+          选中文字:target.quote ? '「'+target.quote+'」' : undefined,
+          前文:target.quote && target.before ? '…'+target.before : undefined,
+          后文:target.quote && target.after ? target.after+'…' : undefined,
+          文案:target.quote ? undefined : pageCopy(item,target),
           视口宽高:sharedView ? undefined : target.view,
           滚动偏移:sharedScroll ? undefined : target.scroll,
           '视口内 x,y,w,h（px）':target.rect,
@@ -922,13 +1055,18 @@
     })
     return ['## 页面',heading,...sections].join('\n\n')
   }
+  function entryLabel(item) {
+    const target = item.targets[0]
+    if (target?.quote) return '文字 <'+target.tag+'>'
+    return item.targets.length>1 ? '关联 '+item.targets.length+' 个区域' : item.targets.length ? targetLabel(item.targets[0].tag) : '页面级建议'
+  }
   function update() {
     const pages = new Map()
     let blank = false
     let stale = false
     items.forEach((item,index)=>{
       const entry = list.children[index].querySelector('.entry-note')
-      const label = item.targets.length>1 ? '关联 '+item.targets.length+' 个区域' : item.targets.length ? targetLabel(item.targets[0].tag) : '页面级建议'
+      const label = entryLabel(item)
       const missing = item.url===pageUrl() && item.targets.length>0 && !exportTargets(item).length
       entry.classList.toggle('stale',missing)
       entry.textContent = entry.title = (missing?'⚠ 未找到 · ':'')+(index+1)+' · '+label+'   '+(item.note.trim()||item.expected.trim()||'待填写')
@@ -1033,7 +1171,10 @@
     }
     resolveItem(item)
     const target = item.targets[index]
-    if (live(item,target)) target.el.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'})
+    if (live(item,target)) {
+      const node = target.quote ? target.range?.startContainer.parentElement : target.el
+      node?.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'})
+    }
     if (!picking) mode(true)
     openEditor(item,index)
   }
@@ -1058,8 +1199,9 @@
     items.forEach((i,n)=>{
       const row = add(list,'div','entry')
       const badge = add(row,'span','entry-icon')
-      badge.append(icon(i.targets.length?'area':'page'))
-      badge.title = i.targets.length?'区域标注':'页面级建议'
+      const isText = i.targets.some(target=>target.quote)
+      badge.append(icon(isText?'text':i.targets.length?'area':'page'))
+      badge.title = isText?'文字标注':i.targets.length?'区域标注':'页面级建议'
       add(row,'button',i===current?'entry-note active':'entry-note','',()=>selectTarget(i,0))
       const remove = add(row,'button','entry-remove','',()=>deleteItem(i))
       remove.append(icon('trash'))
@@ -1090,13 +1232,15 @@
     const onPage = live(item,target)
     if (editor.parentNode!==root) root.append(editor)
     editor.setAttribute('aria-label',target?'编辑标注':'编辑页面建议')
-    targetName.replaceChildren(icon(target?'area':'page'),document.createTextNode(target?targetLabel(target.tag):'页面级建议'))
+    const isText = Boolean(target?.quote)
+    targetName.replaceChildren(icon(isText?'text':target?'area':'page'),
+      document.createTextNode(target?(isText?'文字 <'+target.tag+'>':targetLabel(target.tag)):'页面级建议'))
     selectorLabel.hidden = selectorText.hidden = !target
     selectorText.textContent = target?.selector || ''
     selectorText.scrollTop = 0
     editorMessage.textContent = !target || onPage?'':'页面上暂时找不到此区域，仍可修改说明。'
-    parent.disabled = !onPage || !target.el.parentElement || target.el===document.body
-    child.disabled = !onPage || !directChildren(target.el).length
+    parent.disabled = !onPage || isText || !target.el.parentElement || target.el===document.body
+    child.disabled = !onPage || isText || !directChildren(target.el).length
     children.hidden = true
     child.setAttribute('aria-expanded','false')
     targetTabs.replaceChildren()
@@ -1108,8 +1252,8 @@
         tab.title = targetLabel(area.tag)+' · '+area.selector
       })
     }
-    parent.hidden = child.hidden = !target
-    pair.hidden = item.targets.length<1 || item.targets.length>=maxTargets
+    parent.hidden = child.hidden = !target || isText
+    pair.hidden = item.targets.length<1 || item.targets.length>=maxTargets || isText
     pair.disabled = item.url!==pageUrl()
     unpair.hidden = item.targets.length<2
     removeCurrent.hidden = !target
@@ -1118,7 +1262,7 @@
     expectedField.open = true
     editor.hidden = false
     renderItems()
-    positionEditor(onPage?target.el.getBoundingClientRect():null)
+    positionEditor(onPage?targetRect(target):null)
     note.focus({preventScroll:true})
   }
   function commitDraft() {
@@ -1159,7 +1303,7 @@
     const bar = header.getBoundingClientRect()
     const drawer = body.hidden ? null : body.getBoundingClientRect()
     const otherRects = (current?.targets || []).filter((_,i)=>i!==activeTarget)
-      .map(target=>live(current,target) ? target.el.getBoundingClientRect() : null).filter(Boolean)
+      .map(target=>live(current,target) ? targetRect(target) : null).filter(Boolean)
     if (drawer) candidates.push(
       [drawer.left-width-gap,pointY],
       [drawer.right+gap,pointY],
@@ -1196,6 +1340,8 @@
     picking = on
     rememberMode(on)
     hover = null
+    selecting = null
+    clearSel()
     shield.hidden = !on
     modeButton.className = on?'active icon-btn':'icon-btn'
     annotateIcon.toggleAttribute('hidden',!on)
@@ -1217,11 +1363,72 @@
   function hit(e) {
     return document.elementsFromPoint(e.clientX,e.clientY).find(el=>el!==host && el!==document.documentElement)
   }
-  shield.onpointermove = e=>{hover=hit(e)}
-  shield.onpointerleave = ()=>{hover=null}
+  function clearSel() {
+    selBoxes.replaceChildren()
+  }
+  function orderedRange(a,b) {
+    const range = document.createRange()
+    if (a.compareBoundaryPoints(Range.START_TO_END,b)<=0) {
+      range.setStart(a.startContainer,a.startOffset)
+      range.setEnd(b.startContainer,b.startOffset)
+    } else {
+      range.setStart(b.startContainer,b.startOffset)
+      range.setEnd(a.startContainer,a.startOffset)
+    }
+    return range
+  }
+  function renderSel(range) {
+    selBoxes.replaceChildren()
+    selecting.range = range
+    if (!range || range.collapsed) return
+    for (const rect of [...range.getClientRects()].slice(0,12)) {
+      if (!rect.width || !rect.height) continue
+      positionBox(add(selBoxes,'div','sel'),rect)
+    }
+  }
+  shield.onpointerdown = e=>{
+    if (e.button!==0 || pairing) return
+    const start = caretPoint(e.clientX,e.clientY)
+    selecting = start ? {range:start} : null
+    clearSel()
+  }
+  shield.onpointermove = e=>{
+    hover = hit(e)
+    if (!selecting) return
+    const end = caretPoint(e.clientX,e.clientY)
+    if (end) renderSel(orderedRange(selecting.range,end))
+  }
+  shield.onpointerup = e=>{
+    const drag = selecting
+    selecting = null
+    if (!drag) return
+    const end = caretPoint(e.clientX,e.clientY)
+    const range = end ? orderedRange(drag.range,end) : drag.range
+    clearSel()
+    if (!range || range.collapsed || !range.toString().trim()) return
+    const target = captureText(range)
+    if (!target) return
+    textPicked = true
+    loadPage()
+    if (clearingPage===pageUrl()) return
+    const rect = targetRect(target)
+    const point = rect ? {x:clamp(e.clientX-rect.left,0,Math.min(20,rect.width)),y:clamp(e.clientY-rect.top,0,Math.min(20,rect.height))} : null
+    openEditor(createItem([target]),0,point)
+  }
+  shield.onpointerleave = ()=>{
+    hover = null
+    if (selecting) {
+      selecting = null
+      clearSel()
+    }
+  }
   shield.onclick = e=>{
     e.preventDefault()
     e.stopPropagation()
+    if (textPicked) {
+      textPicked = false
+      return
+    }
     const el = hit(e)
     if (!el) return
     loadPage()
@@ -1336,7 +1543,7 @@
       let previous
       for (const target of item.targets) {
         const {pin,region} = markers.get(target)
-        const rect = live(item,target) && target.el.getBoundingClientRect()
+        const rect = live(item,target) && targetRect(target)
         const onScreen = rect && rect.width && rect.height
           && rect.bottom>0 && rect.right>0 && rect.top<innerHeight && rect.left<innerWidth
         pin.hidden = !onScreen

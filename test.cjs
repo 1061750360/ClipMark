@@ -38,7 +38,7 @@ async function main(){
     await cdp.detach()
     const origin='http://localhost:48721'
     await ctx.grantPermissions(['clipboard-read','clipboard-write'],{origin})
-    await p.route(origin+'/**',r=>r.fulfill({contentType:'text/html',body:fs.readFileSync(demo,'utf8').split('<script src=')[0]+'<input value="SECRET"><div style="height:1800px"></div>'}))
+    await p.route(origin+'/**',r=>r.fulfill({contentType:'text/html; charset=utf-8',body:fs.readFileSync(demo,'utf8').split('<script src=')[0]+'<input value="SECRET"><div style="height:1800px"></div>'}))
     await p.goto(origin+'/work?key=PRIVATE#/board?auth=TOKEN')
     const toggle=()=>worker.evaluate(async()=>toggle((await chrome.tabs.query({active:true,currentWindow:true}))[0]))
     await toggle()
@@ -236,7 +236,7 @@ async function main(){
     assert.equal(await p.locator('.entry-note').count(),0)
 
     await p.setViewportSize({width:900,height:680})
-    await p.route(origin+'/related',r=>r.fulfill({contentType:'text/html',body:`
+    await p.route(origin+'/related',r=>r.fulfill({contentType:'text/html; charset=utf-8',body:`
       <!doctype html><main style="padding:100px">
         <button id="left" style="padding:12px 24px">保存</button>
         <button id="right" style="padding:12px 24px"><span id="right-label">预览</span></button>
@@ -295,7 +295,7 @@ async function main(){
     await p.reload()
     await p.getByRole('button',{name:'编辑标注 1',exact:true}).waitFor()
     assert.equal(await p.locator('.pin').count(),1)
-    await p.route(origin+'/multi',r=>r.fulfill({contentType:'text/html',body:`
+    await p.route(origin+'/multi',r=>r.fulfill({contentType:'text/html; charset=utf-8',body:`
       <!doctype html><main style="padding:60px">
         ${Array.from({length:6},(_,i)=>'<button id="m'+(i+1)+'">区域 '+(i+1)+'</button>').join('')}
       </main>`
@@ -473,7 +473,7 @@ async function main(){
     assert.doesNotMatch(await preview.inputValue(),/全页按钮统一间距/)
     // 撤销删除：删除后可恢复，栈深 5 条，切换页面后清空
     await p.setViewportSize({width:900,height:680})
-    await p.route(origin+'/iterate',r=>r.fulfill({contentType:'text/html',body:`
+    await p.route(origin+'/iterate',r=>r.fulfill({contentType:'text/html; charset=utf-8',body:`
       <!doctype html><main style="padding:60px">
         <h1 id="it-title">迭代测试标题</h1>
         <button id="it-a">按钮 A</button>
@@ -505,7 +505,7 @@ async function main(){
     // 失效标注：元素消失后不绘制、不导出，条目标示 ⚠ 未找到，仍可编辑与删除
     await p.route(origin+'/stale',r=>{
       const variant=new URL(r.request().url()).searchParams.get('variant')
-      r.fulfill({contentType:'text/html',body:variant==='2'
+      r.fulfill({contentType:'text/html; charset=utf-8',body:variant==='2'
         ?'<!doctype html><main style="padding:60px"><button id="only-btn">唯一按钮</button></main>'
         :'<!doctype html><main style="padding:60px"><h1 id="s-title">会消失的标题</h1></main>'})
     })
@@ -526,6 +526,51 @@ async function main(){
     assert.equal(await note.inputValue(),'标题字体加大')
     await p.getByText('页面上暂时找不到此区域，仍可修改说明。').waitFor()
     await p.getByRole('button',{name:'删除此条',exact:true}).click()
+
+    // 文本级标注：拖动划选文字，导出引用文案，刷新后按偏移量重定位
+    await p.route(origin+'/textsel',r=>{
+      const variant=new URL(r.request().url()).searchParams.get('variant')
+      r.fulfill({contentType:'text/html; charset=utf-8',body:variant==='2'
+        ?'<!doctype html><main style="padding:60px"><p id="para" style="width:420px">整段文字已经完全重写过了</p></main>'
+        :'<!doctype html><main style="padding:60px"><p id="para" style="width:420px">这段文案需要调整措辞与整体排版风格</p></main>'})
+    })
+    await p.goto(origin+'/textsel')
+    await toolbar.waitFor()
+    const [sx,sy,ex,ey]=await p.evaluate(()=>{
+      const node=document.querySelector('#para').firstChild
+      const at=index=>{
+        const range=document.createRange()
+        range.setStart(node,index)
+        range.setEnd(node,index+1)
+        const rect=range.getClientRects()[0]
+        return [rect.x+rect.width/2,rect.y+rect.height/2]
+      }
+      return [...at(2),...at(9)]
+    })
+    await p.mouse.move(sx,sy)
+    await p.mouse.down()
+    await p.mouse.move((sx+ex)/2,(sy+ey)/2,{steps:4})
+    await p.mouse.move(ex,ey,{steps:4})
+    await p.mouse.up()
+    await p.getByText('文字 <p>',{exact:true}).waitFor()
+    await note.fill('这段文案改成疑问句')
+    await p.getByRole('button',{name:'关闭编辑窗'}).click()
+    const textMd=await preview.inputValue()
+    assert.match(textMd,/选中文字：「文案需要调整措」/)
+    assert.match(textMd,/CSS选择器：#para/)
+    assert.match(textMd,/这段文案改成疑问句/)
+    await p.locator('.pin').waitFor()
+    await p.reload()
+    await toolbar.waitFor()
+    await p.locator('.pin').waitFor()
+    assert.match(await preview.inputValue(),/选中文字：「文案需要调整措」/)
+    // 文字内容变化后按上下文与引文兜底匹配，匹配不到则失效排除
+    await p.goto(origin+'/textsel?variant=2')
+    await toolbar.waitFor()
+    await p.locator('.pin').waitFor({state:'hidden'})
+    await fold.click()
+    await p.getByText(/⚠ 未找到/).waitFor()
+    assert.doesNotMatch(await preview.inputValue(),/文案需要调整措/)
 
     // 全部完成：确认弹窗 → 归档到历史 → 历史查看 / 单条恢复 / 恢复全部 / 复制 / 持久化
     await p.goto(origin+'/iterate')
