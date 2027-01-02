@@ -1,9 +1,20 @@
 # ClipMark
 Annotate any webpage, copy structured Markdown feedback, and paste it into Codex or Claude Code.
 
+## 目录结构
+
+```
+ClipMark/
+├── extension/        # 扩展本体：manifest + 注入脚本 pins.js + 设置页
+├── test/
+│   ├── demo.html     # 演示页，双击即可试用，无需安装扩展
+│   └── test.cjs      # Playwright 回归测试
+└── README.md
+```
+
 ## 页面批注
 
-双击 demo.html 直接试用。演示页自带同一份脚本，无需安装。试着点标题，在旁边的小窗输入“改成 28px”，再点新建项目，输入“改成深蓝色”，然后点工具条上的「复制」。
+双击 test/demo.html 直接试用。演示页自带同一份脚本，无需安装。试着点标题，在旁边的小窗输入“改成 28px”，再点新建项目，输入“改成深蓝色”，然后点工具条上的「复制」。
 
 试用多区域标注时，可以点「新建项目」，在小窗选择「关联区域」，再点任一「查看详情」等按钮（最多可关联 5 个区域），给多个位置一起提一条需求。
 
@@ -46,6 +57,6 @@ Markdown 按页面归组，同一页面的地址和可选标题只显示一次�
 
 ## 回归测试
 
-仅测试需要 Node.js 和 Playwright。可执行 npm install --no-save --package-lock=false playwright，再执行 npx playwright install chromium 和 node test.cjs。已有 Chromium 可通过环境变量 PINS_BROWSER 指定可执行文件。
+仅测试需要 Node.js 和 Playwright。可执行 npm install --no-save --package-lock=false playwright，再执行 npx playwright install chromium 和 node test/test.cjs。已有 Chromium 可通过环境变量 PINS_BROWSER 指定可执行文件。
 
 测试打开原版演示页并通过 CDP 检查输入，然后在临时扩展副本中开放 Shadow DOM 供定位，并仅为模拟的 localhost 授权。通过 service worker 调用与浏览器工具栏相同的入口，覆盖就地编辑、多区域关联、父子元素调整、拖拽、复制、刷新恢复、旧版标注恢复，以及设置页、区域边框、浏览模式标注、撤销删除、失效标注排除、「全部完成」归档 / 历史记录，以及划选文字标注（导出引用文案、刷新后按偏移量重定位、文字重写后失效排除）。
