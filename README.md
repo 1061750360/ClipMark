@@ -18,6 +18,16 @@ export default { plugins: [clipmark()] }
 
 npm 包源码与扩展共享：`extension/core.js` 为单一事实源，`npm publish` 时由 prepack 钩子自动同步到 `packages/clipmark/`。npm 模式与扩展模式的标注存储相互独立（各自宿主）；局部截图依赖 `chrome.tabs.captureVisibleTab`，仅在扩展模式提供。
 
+### 源码级定位（dev 环境）
+
+开发态页面若带框架调试信息，ClipMark 会在标注时自动解析源码位置并显示在小窗「源码位置」一栏，同时写入导出结果（Markdown 的「源码位置」、JSON 的 `source` 字段、GitHub Issue 与 Codex 提示词）：
+
+- **React 开发态**：读取 DOM 上的 `__reactFiber$*` 与 `_debugSource` / `_debugStack`（兼容 React 18 字符串栈与 React 19 Error 栈，跳过 `node_modules` 运行时帧），可精确到「文件: 行号」与组件名。
+- **Vue 3 开发态**：读取 `__vueParentComponent` 与 SFC 的 `__file`，给出 `.vue` 文件路径与组件名。
+- **通用显式标注**：元素或祖先上的 `data-clipmark-source="src/Button.jsx:42"` 优先，也可通过 `window.__clipMarkSourceLocator = el => ({file, line, column, component})` 接入自定义解析器（如 sourcemap 反查）。
+
+Vite 插件会注入 `window.__clipMarkSourceRoot`，将绝对路径收敛为项目相对路径。无任何调试信息时不显示该栏、不写入导出字段，也不发任何网络请求。
+
 ## 目录结构
 
 ```
@@ -27,9 +37,10 @@ ClipMark/
 ├── scripts/          # 包同步等辅助脚本
 ├── test/
 │   ├── demo.html     # 演示页，双击即可试用，无需安装扩展
-│   ├── test.cjs      # Playwright 回归测试（扩展模式）
-│   ├── npm-smoke.cjs # npm 接入冒烟测试（需先启动 npm-demo 的 dev server）
-│   └── npm-demo/     # npm 接入最小示例项目
+│   ├── test.cjs          # Playwright 回归测试（扩展模式）
+│   ├── source-locate.cjs # 源码级定位回归测试
+│   ├── npm-smoke.cjs     # npm 接入冒烟测试（需先启动 npm-demo 的 dev server）
+│   └── npm-demo/         # npm 接入最小示例项目
 └── README.md
 ```
 
@@ -44,7 +55,7 @@ ClipMark/
 1. Chrome 打开 chrome://extensions 或 Edge 打开 edge://extensions，启用开发者模式。
 2. 点击“加载已解压的扩展程序”，选择本目录中的 extension 文件夹，保留该文件夹。可把 ClipMark 固定在工具栏。
 3. 打开允许扩展运行的 HTTP(S) 页面，包括 localhost。先进入要调整的状态，再点扩展图标。图标出现 ! 表示注入失败。
-4. 点选元素，在旁边的小窗填写需求。「预期结果（可选）」默认展开，可以填写验收标准。内容会自动保存。点右上角的「×」或按 Ctrl+Enter（Mac 为 ⌘+Enter）关闭小窗，也可以直接点下一处。快捷键可在设置中修改。小窗会分行显示元素类型和完整 CSS 选择器。用「选父元素」扩大范围，或用「选子元素」挑一个直接子元素。空白条目会在下次点选时被替换，也不会导出。
+4. 点选元素，在旁边的小窗填写需求。「预期结果（可选）」默认展开，可以填写验收标准。内容会自动保存。点右上角的「×」或按 Ctrl+Enter（Mac 为 ⌘+Enter）关闭小窗，也可以直接点下一处。快捷键可在设置中修改。小窗会分行显示元素类型、完整 CSS 选择器；若页面带开发态调试信息，还会显示「源码位置」。用「选父元素」扩大范围，或用「选子元素」挑一个直接子元素。空白条目会在下次点选时被替换，也不会导出。
 5. 点击扩展图标开启 ClipMark 后，工具条会出现在页面右上角，并显示在顶层网页的弹窗上方。工具条按钮为图标按钮，悬浮会显示文字提示（含名称与快捷键）。拖动 ClipMark 字样可移动位置。点「标注／浏览」或按 Alt+Shift+M 切换模式，按 Esc 回到浏览模式，两者的快捷键均可在设置中修改。刷新页面后保持刷新前的标注/浏览模式。点编号或详情列表中的条目可编辑。详情保持展开，每条旁边的「删除」可直接移除该标注；删除后详情中会出现「撤销删除」，最多保留最近 5 条，切换页面或刷新后清空。工具条上的「清空」需要确认，会清除当前页面及路由的标注。再次点击扩展图标可隐藏工具条。
 6. 工具条可直接复制导出内容，也可展开「详情」核对预览后再复制。导出格式可在详情的「导出格式」中切换：Markdown（默认）、JSON（含选择器、预期结果与协作预留字段）、GitHub Issue（任务清单模板）、Codex 提示词（项目路径 + 全部条目拼成一条可直接粘贴的指令）。粘贴到打开了对应源码的 Codex 会话时，可补充项目目录、进入页面的步骤、测试数据和期望结果。浏览器不允许自动复制时，预览会自动选中文本，按 Ctrl+C 即可。保存过截图的标注还可勾选「附带截图」，把 JPEG Base64 图片（`![标注 N 截图](...)`）写入导出文本供 AI 读图。
 
@@ -81,10 +92,10 @@ Markdown 按页面归组，同一页面的地址和可选标题只显示一次�
 - 扩展通过 activeTab 与 scripting 注入 pins.js，并使用 storage、unlimitedStorage 权限写入本地记录（后者为截图存储所需）。无需后台服务器、构建或项目依赖。扩展本身不发网络请求。浮层用闭合 Shadow DOM 隔离样式，不能防止宿主网页监听键盘和剪贴板等事件。仅在可信网页使用，勿输入秘密。
 - 选择器优先唯一 data-testid 或 id，再用标签、类名和同类序号。布局为点选时的 CSS 像素快照，选择器不保证在重渲染后有效。文字标注记录选中文字在元素全文中的偏移量与前后文，页面文字重写后可能失效。刷新或改版后找不到目标的标注不会绘制标记，也不会写进导出的 Markdown；条目会在详情列表中标示「⚠ 未找到」，仍可编辑文字或删除。开启「附带标题与短文案」后，预览读取当前路由的页面标题和仍可定位的区域文案，动态内容可能变化。
 - 不主动读取表单值、Cookie 或完整 HTML。忽略常规查询串和普通片段，保留 #/ 或 #!/ 路由路径。路径、选择器、可选文案和手写需求仍可能含业务数据。复制前请核对，必要时粘贴到本地编辑器脱敏。
-- 桌面 Chromium 顶层文档，包括文档中打开的原生对话框和弹出层。暂不深入 iframe、网页的 Shadow DOM 或 Canvas。点选层会阻挡鼠标悬浮，特殊页面的全局事件监听器也可能干扰操作。不能从 DOM 保证定位源码文件。
+- 桌面 Chromium 顶层文档，包括文档中打开的原生对话框和弹出层。暂不深入 iframe、网页的 Shadow DOM 或 Canvas。点选层会阻挡鼠标悬浮，特殊页面的全局事件监听器也可能干扰操作。纯扩展模式不能从 DOM 保证定位源码文件；源码级定位仅在页面暴露框架开发态 hooks 或显式 `data-clipmark-source` 时可用，且不保证覆盖所有构建方式。
 
 ## 回归测试
 
 仅测试需要 Node.js 和 Playwright。可执行 npm install --no-save --package-lock=false playwright，再执行 npx playwright install chromium 和 node test/test.cjs。已有 Chromium 可通过环境变量 PINS_BROWSER 指定可执行文件。
 
-测试打开原版演示页并通过 CDP 检查输入，然后在临时扩展副本中开放 Shadow DOM 供定位，并仅为模拟的 localhost 授权。通过 service worker 调用与浏览器工具栏相同的入口，覆盖就地编辑、多区域关联、父子元素调整、拖拽、复制、刷新恢复、旧版标注恢复，以及设置页、区域边框、浏览模式标注、撤销删除、失效标注排除、「全部完成」归档 / 历史记录、划选文字标注（导出引用文案、刷新后按偏移量重定位、文字重写后失效排除），以及标注截图（自动捕获 JPEG、导出开关、JSON 字段、编辑窗更新/移除）和多格式导出。npm 模式冒烟可启动 `test/npm-demo` 的 dev server 后运行 `node test/npm-smoke.cjs`。
+测试打开原版演示页并通过 CDP 检查输入，然后在临时扩展副本中开放 Shadow DOM 供定位，并仅为模拟的 localhost 授权。通过 service worker 调用与浏览器工具栏相同的入口，覆盖就地编辑、多区域关联、父子元素调整、拖拽、复制、刷新恢复、旧版标注恢复，以及设置页、区域边框、浏览模式标注、撤销删除、失效标注排除、「全部完成」归档 / 历史记录、划选文字标注（导出引用文案、刷新后按偏移量重定位、文字重写后失效排除），以及标注截图（自动捕获 JPEG、导出开关、JSON 字段、编辑窗更新/移除）、多格式导出；`node test/source-locate.cjs` 覆盖 React / Vue 开发态 hooks 与 `data-clipmark-source` 的源码级定位。npm 模式冒烟可启动 `test/npm-demo` 的 dev server 后运行 `node test/npm-smoke.cjs`。

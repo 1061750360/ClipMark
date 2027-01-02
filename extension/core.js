@@ -349,7 +349,9 @@
   close.setAttribute('aria-label','关闭编辑窗')
   const targetTabs = add(editor,'div','target-tabs')
   const selectorLabel = add(editor,'span','selector-label','CSS 选择器')
-  const selectorText = add(editor,'code')
+  const selectorText = add(editor,'code','selector-code')
+  const sourceLabelEl = add(editor,'span','selector-label','源码位置')
+  const sourceText = add(editor,'code','source-code')
   const editorMessage = add(editor,'small','editor-message')
   editorMessage.setAttribute('role','status')
   const note = add(editor,'textarea')
@@ -472,10 +474,122 @@
     return path.join(' > ')
   }
 
+  // 源码级定位：探测 React / Vue 开发态 hooks 或 data-clipmark-source 属性，
+  // 把 DOM 标注映射到「文件: 行号」。无 hook 时静默返回 null，不发网络请求。
+  // 外部（如 npm 包）可设置 globalThis.__clipMarkSourceLocator 提供自定义解析器。
+  const sourceRoot = typeof globalThis.__clipMarkSourceRoot==='string'
+    ? globalThis.__clipMarkSourceRoot.replace(/\\/g,'/').replace(/\/+$/,'') : ''
+  function normalizeSourceFile(file) {
+    let value = String(file || '').trim().replace(/^file:\/\/\//i,'').replace(/^https?:\/\/[^/]+/i,'')
+    value = value.split(/[?#]/)[0].replace(/^\/@fs/,'')
+    if (sourceRoot && value.replace(/\\/g,'/').toLowerCase().startsWith(sourceRoot.toLowerCase()+'/')) {
+      value = value.replace(/\\/g,'/').slice(sourceRoot.length+1)
+    }
+    return /^[A-Za-z]:\//.test(value) ? value : value.replace(/^\/+/,'')
+  }
+  function normalizeSource(source) {
+    if (!source || typeof source!=='object' || !source.file) return null
+    const result = {file:normalizeSourceFile(source.file)}
+    for (const field of ['line','column','component','framework']) {
+      if (source[field]!==undefined && source[field]!==null && source[field]!=='') result[field] = source[field]
+    }
+    return result
+  }
+  function sourceFromStack(stack) {
+    // React 18 的 _debugStack 是字符串，React 19 是带 .stack 的 Error 对象。
+    const text = typeof stack==='string' ? stack : (stack && typeof stack.stack==='string' ? stack.stack : '')
+    let fallback = null
+    for (const line of text.split('\n')) {
+      const match = line.match(/(?:^|\()([^\s()]+):(\d+):(\d+)\)?\s*$/)
+      if (!match) continue
+      const rawFile = match[1]
+      const file = normalizeSourceFile(rawFile)
+      if (!file) continue
+      const name = line.match(/^\s*at\s+([^\s(]+)/)
+      const component = name && /^[A-Za-z_$][\w$.<>]*$/.test(name[1]) ? name[1] : undefined
+      const parsed = {file,line:Number(match[2]),column:Number(match[3]),component}
+      // 跳过 React / Vite 运行时帧，取第一个应用源码帧。
+      if (!/\/node_modules\/|\/@vite\/|\/@react-refresh/.test(rawFile)) return parsed
+      fallback = fallback || parsed
+    }
+    return fallback
+  }
+  function reactComponentName(fiber) {
+    for (let cur=fiber?.return, depth=0; cur && depth<25; cur=cur.return, depth++) {
+      const type = cur.type
+      if (typeof type==='function') return type.displayName || type.name || undefined
+      if (type && typeof type==='object' && (type.displayName || type.name)) return type.displayName || type.name
+    }
+    return undefined
+  }
+  function reactSource(el) {
+    for (let node=el; node && node!==document.documentElement; node=node.parentElement) {
+      const fiberKey = Object.keys(node).find(k=>k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'))
+      if (!fiberKey) continue
+      for (let fiber=node[fiberKey], depth=0; fiber && depth<25; fiber=fiber.return, depth++) {
+        const debug = fiber._debugSource
+        if (debug?.fileName) {
+          const type = fiber.type
+          return {file:debug.fileName,line:debug.lineNumber,column:debug.columnNumber,
+            component:typeof type==='function' ? (type.displayName || type.name) : reactComponentName(fiber),
+            framework:'react'}
+        }
+        if (fiber._debugStack) {
+          const parsed = sourceFromStack(fiber._debugStack)
+          if (parsed) return {...parsed,component:parsed.component || reactComponentName(fiber),framework:'react'}
+        }
+        if (typeof fiber._debugOwner?.type==='function') {
+          const owner = fiber._debugOwner
+          if (owner._debugStack) {
+            const parsed = sourceFromStack(owner._debugStack)
+            if (parsed) return {...parsed,component:owner.type.displayName || owner.type.name,framework:'react'}
+          }
+        }
+      }
+    }
+    return null
+  }
+  function vueSource(el) {
+    for (let node=el; node && node!==document.documentElement; node=node.parentElement) {
+      const instance = node.__vueParentComponent
+      if (!instance) continue
+      for (let cur=instance; cur; cur=cur.parent) {
+        const type = cur.type || {}
+        if (type.__file) return {file:type.__file,component:type.name || type.__name,framework:'vue'}
+      }
+    }
+    return null
+  }
+  function attributeSource(el) {
+    const node = el.closest?.('[data-clipmark-source]')
+    if (!node) return null
+    const raw = node.getAttribute('data-clipmark-source') || ''
+    const match = raw.match(/^(.+?)(?::(\d+)(?::(\d+))?)?$/)
+    if (!match) return null
+    return {file:match[1],line:match[2]?Number(match[2]):undefined,
+      column:match[3]?Number(match[3]):undefined,framework:'attribute'}
+  }
+  function sourceLocation(el) {
+    if (!el || el.nodeType!==1) return null
+    if (typeof globalThis.__clipMarkSourceLocator==='function') {
+      try {
+        const custom = normalizeSource(globalThis.__clipMarkSourceLocator(el))
+        if (custom) return custom
+      } catch {
+        // 自定义解析器失败时回退到内置探测。
+      }
+    }
+    return normalizeSource(attributeSource(el) || reactSource(el) || vueSource(el))
+  }
+  function sourceLabel(source) {
+    if (!source?.file) return ''
+    return source.file+(source.line?':'+source.line:'')+(source.component?'（'+source.component+'）':'')
+  }
+
   function capture(el) {
     const r = el.getBoundingClientRect()
     const css = getComputedStyle(el)
-    return {el, selector:selector(el), tag:el.localName,
+    return {el, selector:selector(el), tag:el.localName, source:sourceLocation(el) || undefined,
       view:[innerWidth,innerHeight], scroll:[Math.round(scrollX), Math.round(scrollY)],
       rect:[r.x,r.y,r.width,r.height].map(Math.round),
       style:[css.display,css.fontSize,css.color,css.backgroundColor,css.padding,css.borderRadius].join(' / ')}
@@ -559,7 +673,7 @@
     if (!located) return null
     const rect = located.getBoundingClientRect()
     const css = getComputedStyle(el)
-    return {el, selector:selector(el), tag:el.localName, quote, range:located,
+    return {el, selector:selector(el), tag:el.localName, source:sourceLocation(el) || undefined, quote, range:located,
       before:full.slice(Math.max(0,start-contextLength),start),
       after:full.slice(end,Math.min(full.length,end+contextLength)),
       offsets:[start,end],
@@ -1166,6 +1280,7 @@
       targets.forEach(target=>{
         lines.push(item.targets.length>1 ? '#### 区域 '+regionLabel(item.targets.indexOf(target)) : '#### 定位参考')
         lines.push(referenceLines({
+          源码位置:sourceLabel(target.source) || undefined,
           元素:target.tag,
           CSS选择器:target.selector,
           选中文字:target.quote ? '「'+target.quote+'」' : undefined,
@@ -1218,6 +1333,8 @@
         if (item.expected.trim()) lines.push('  - 预期结果：'+item.expected.trim())
         if (!item.targets.length) lines.push('  - 页面级建议')
         for (const target of targets) {
+          const src = sourceLabel(target.source)
+          if (src) lines.push('  - 源码位置：`'+src+'`')
           if (target.quote) lines.push('  - 选中文字：「'+target.quote+'」（<'+target.tag+'>，`'+target.selector+'`）')
           else lines.push('  - 元素 <'+target.tag+'>，选择器 `'+target.selector+'`')
         }
@@ -1236,6 +1353,8 @@
         lines.push(number+'. '+item.note.trim())
         if (item.expected.trim()) lines.push('   预期：'+item.expected.trim())
         for (const target of targets) {
+          const src = sourceLabel(target.source)
+          if (src) lines.push('   源码位置：`'+src+'`')
           lines.push('   - '+(target.quote?'选中文字「'+target.quote+'」，':'')+'<'+target.tag+'> 选择器 `'+target.selector+'`')
         }
         const shot = shotEmbed(item,number)
@@ -1433,6 +1552,9 @@
     selectorLabel.hidden = selectorText.hidden = !target
     selectorText.textContent = target?.selector || ''
     selectorText.scrollTop = 0
+    const src = target && sourceLabel(target.source)
+    sourceLabelEl.hidden = sourceText.hidden = !src
+    sourceText.textContent = src || ''
     editorMessage.textContent = !target || onPage?'':'页面上暂时找不到此区域，仍可修改说明。'
     parent.disabled = !onPage || isText || !target.el.parentElement || target.el===document.body
     child.disabled = !onPage || isText || !directChildren(target.el).length
