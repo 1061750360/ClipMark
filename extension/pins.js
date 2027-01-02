@@ -23,7 +23,13 @@
   const iconPaths = {
     page:'M3 1.5h6l4 4v9H3z M9 1.5V5.5H13 M5 8.5h6 M5 11h6 M5 13.5h3.5',
     area:'M2.5 2.5h11v11h-11z M2.5 6h11 M6 6v7.5',
-    trash:'M3 4.5h10 M6 4.5V3h4v1.5 M4.5 4.5l.6 9.5h5.8l.6-9.5 M6.8 7v5 M9.2 7v5'
+    trash:'M3 4.5h10 M6 4.5V3h4v1.5 M4.5 4.5l.6 9.5h5.8l.6-9.5 M6.8 7v5 M9.2 7v5',
+    annotate:'M3 13l.8-3 7.2-7.2a1.4 1.4 0 0 1 2 2L5.8 12 3 13z M9.8 4.4l1.8 1.8',
+    browse:'M2 8c2-3.2 4-4.5 6-4.5S12 4.8 14 8c-2 3.2-4 4.5-6 4.5S4 11.2 2 8z M8 6.4c-.9 0-1.6.7-1.6 1.6s.7 1.6 1.6 1.6 1.6-.7 1.6-1.6-.7-1.6-1.6-1.6z',
+    copy:'M5.5 5.5V3h8v8h-2.5 M3 5.5h8v8H3z',
+    check:'M8 2.6c3 0 5.4 2.4 5.4 5.4S11 13.4 8 13.4 2.6 11 2.6 8 5 2.6 8 2.6z M5.4 8.2l1.8 1.8 3.4-3.6',
+    unfold:'M4 6.2l4 4 4-4',
+    fold:'M4 9.8l4-4 4 4'
   }
   function icon(name) {
     const svg = document.createElementNS(svgNs,'svg')
@@ -78,6 +84,9 @@
     .column-header{display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:wrap}
     .column-title{margin:0;font-weight:700}
     .add-suggestion{background:#ece7ff;color:#5830cc;white-space:nowrap}
+    .icon-btn{display:inline-flex;align-items:center;justify-content:center;gap:3px;padding:6px 7px;min-width:28px}
+    .icon-btn .icon{display:block;width:15px;height:15px}
+    .copy-count{font-size:12px;line-height:1}
     .editor{z-index:1;max-height:calc(100vh - 20px)}
     .icon{width:14px;height:14px;flex:none;vertical-align:-2px}
     .icon-page{color:#5830cc}
@@ -187,24 +196,42 @@
   add(grip,'span','','⠿').setAttribute('aria-hidden','true')
   grip.append('ClipMark')
   grip.title = '拖动工具条'
-  const modeButton = add(header,'button','','',()=>mode(!picking))
+  const modeButton = add(header,'button','icon-btn','',()=>mode(!picking))
+  modeButton.append(icon('annotate'),icon('browse'))
+  const annotateIcon = modeButton.children[0]
+  const browseIcon = modeButton.children[1]
+  browseIcon.setAttribute('hidden','')
   modeButton.setAttribute('aria-keyshortcuts',settings.formatShortcut(shortcuts['shortcut.toggleMode']))
-  const addSuggestion = add(header,'button','add-suggestion','页面建议',startSuggestion)
+  const addSuggestion = add(header,'button','icon-btn add-suggestion','',startSuggestion)
+  addSuggestion.append(icon('page'))
   addSuggestion.setAttribute('aria-label','添加页面建议')
-  addSuggestion.title = '添加适用于整个页面的修改建议'
-  const allDone = add(header,'button','','全部完成',toggleArchiveConfirmation)
-  allDone.title = '完成当前页全部标注并归档到历史记录'
+  addSuggestion.title = '页面建议：添加适用于整个页面的修改建议'
+  const allDone = add(header,'button','icon-btn','',toggleArchiveConfirmation)
+  allDone.append(icon('check'))
+  allDone.setAttribute('aria-label','全部完成')
+  allDone.title = '全部完成：归档当前页全部标注到历史记录'
   allDone.setAttribute('aria-haspopup','dialog')
   allDone.setAttribute('aria-expanded','false')
   allDone.setAttribute('aria-controls','clipmark-archive-confirm')
-  const copy = add(header,'button','copy','复制',copyMarkdown)
+  const copy = add(header,'button','icon-btn copy','',copyMarkdown)
+  copy.append(icon('copy'))
+  const copyCount = add(copy,'span','copy-count','')
+  copy.setAttribute('aria-label','复制')
   copy.title = '复制 Markdown'
-  const clear = add(header,'button','danger','清空',toggleClearConfirmation)
-  clear.title = '清空当前页的建议和标注'
+  const clear = add(header,'button','icon-btn danger','',toggleClearConfirmation)
+  clear.append(icon('trash'))
+  clear.setAttribute('aria-label','清空')
+  clear.title = '清空当前页的建议和标注（不可恢复）'
   clear.setAttribute('aria-haspopup','dialog')
   clear.setAttribute('aria-expanded','false')
   clear.setAttribute('aria-controls','clipmark-clear-confirm')
-  const fold = add(header,'button','','详情',()=>expand(body.hidden))
+  const fold = add(header,'button','icon-btn','',()=>expand(body.hidden))
+  fold.append(icon('unfold'),icon('fold'))
+  const unfoldIcon = fold.children[0]
+  const foldIcon = fold.children[1]
+  foldIcon.setAttribute('hidden','')
+  fold.setAttribute('aria-label','详情')
+  fold.title = '详情：标注列表与 Markdown 预览'
   const body = add(panel,'section','panel')
   body.hidden = true
   const clearConfirmation = add(header,'section','clear-confirm')
@@ -343,7 +370,7 @@
       await navigator.clipboard.writeText(value)
       if (!visible || preview.value !== value) return
       status.textContent = '已复制，可以粘贴到 Codex。'
-      copy.textContent = '已复制'
+      copyCount.textContent = '已复制'
       clearTimeout(copyFeedback)
       copyFeedback = setTimeout(updateCopyLabel,1500)
     } catch {
@@ -522,7 +549,9 @@
   }
   function expand(open) {
     body.hidden = !open
-    fold.textContent = open?'收起':'详情'
+    unfoldIcon.toggleAttribute('hidden',open)
+    foldIcon.toggleAttribute('hidden',!open)
+    fold.setAttribute('aria-label',open?'收起':'详情')
     fold.setAttribute('aria-expanded',String(open))
     positionToolbar()
   }
@@ -547,7 +576,9 @@
   function updateCopyLabel() {
     const count = items.filter(exportable).length
     copy.disabled = !count
-    copy.textContent = count?'复制 '+count:'复制'
+    copyCount.textContent = count?' '+count:''
+    copy.setAttribute('aria-label',count?'复制 '+count+' 条标注的 Markdown':'复制')
+    copy.title = count?'复制 Markdown（'+count+' 条）':'暂无可复制的标注'
     positionToolbar()
   }
   function positionConfirmation(dialog,button) {
@@ -1156,7 +1187,7 @@
     const toggleText = settings.formatShortcut(shortcuts['shortcut.toggleMode'])
     const browseText = settings.formatShortcut(shortcuts['shortcut.browseMode'])
     modeButton.setAttribute('aria-keyshortcuts',toggleText)
-    modeButton.title = '切换标注 / 浏览（'+toggleText+'）'
+    modeButton.title = (picking?'标注模式，点击切换到浏览':'浏览模式，点击切换到标注')+'（'+toggleText+'）'
     hint.textContent = picking
       ? '点击页面元素填写需求。'+toggleText+' 或 '+browseText+' 切换浏览。'
       : toggleText+' 切回标注。'
@@ -1166,8 +1197,9 @@
     rememberMode(on)
     hover = null
     shield.hidden = !on
-    modeButton.className = on?'active':''
-    modeButton.textContent = on?'标注':'浏览'
+    modeButton.className = on?'active icon-btn':'icon-btn'
+    annotateIcon.toggleAttribute('hidden',!on)
+    browseIcon.toggleAttribute('hidden',on)
     modeButton.setAttribute('aria-label',on?'标注模式':'浏览模式')
     modeButton.setAttribute('aria-pressed',String(on))
     updateShortcutHints()
