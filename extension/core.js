@@ -207,7 +207,7 @@
   const undoStack = []
   let selecting, textPicked
   let regionMode = false, regionDrag = null, regionPicked = false
-  let activeTarget = 0, pairing = false
+  let activeTarget = 0, pairing = false, relocating = false
   const loadedPages = new Set()
   const pendingWrites = new Map()
   const failedWrites = new Set()
@@ -393,6 +393,8 @@
     update()
   })
   const actions = add(editor,'div','row')
+  const relocate = add(actions,'button','active','重新选点',startRelocating)
+  relocate.title = '页面改版后目标失效时，重新指定该标注对应的位置'
   const parent = add(actions,'button','','选父元素',()=>replaceTarget(selectedTarget()?.el?.parentElement))
   const child = add(actions,'button','','选子元素',showChildren)
   child.setAttribute('aria-expanded','false')
@@ -413,6 +415,9 @@
   pairPrompt.hidden = true
   const pairHint = add(pairPrompt,'span','','点击页面上的区域')
   pairHint.setAttribute('role','status')
+  const relocateHint = add(pairPrompt,'span','','点击页面元素、划选文字或框选区域，替换失效的标注位置')
+  relocateHint.hidden = true
+  relocateHint.setAttribute('role','status')
   const cancelPair = add(pairPrompt,'button','','取消关联',()=>openEditor(current,activeTarget,anchor))
   const label = add(previewColumn,'label')
   const include = add(label,'input')
@@ -1496,8 +1501,10 @@
     children.focus({preventScroll:true})
   }
   function matchesOtherTarget(candidate) {
-    return current.targets.some((target,index)=>index!==activeTarget
-      && (candidate.el===target.el || (!target.el?.isConnected && candidate.selector===target.selector)))
+    return current.targets.some((target,index)=>index!==activeTarget && (
+      (candidate.el && (candidate.el===target.el || (!target.el?.isConnected && candidate.selector===target.selector)))
+      || (candidate.region && target.region && candidate.docRect.join()===target.docRect.join())
+    ))
   }
   function replaceTarget(el) {
     if (!el?.isConnected || !live(current,selectedTarget())) return
@@ -1510,12 +1517,56 @@
     saveItem(current)
     selectTarget(current,activeTarget)
   }
-  function setPairing(on) {
-    pairing = on
-    pairPrompt.hidden = !on
-    pins.inert = on || !picking
-    pins.classList.toggle('pairing',on)
+  function syncPickPrompt() {
+    const active = pairing || relocating
+    pairHint.hidden = pairing ? false : relocating
+    relocateHint.hidden = !relocating
+    pairPrompt.hidden = !active
+    pins.inert = active || !picking
+    pins.classList.toggle('pairing',active)
+    cancelPair.textContent = relocating ? '取消重新选点' : '取消关联'
     updateShortcutHints()
+  }
+  function setPairing(on) {
+    pairing = Boolean(on && picking)
+    if (pairing) relocating = false
+    syncPickPrompt()
+  }
+  function setRelocating(on) {
+    relocating = Boolean(on && picking)
+    if (relocating) pairing = false
+    syncPickPrompt()
+  }
+  function startRelocating() {
+    if (!current || current.url!==pageUrl() || !picking) return
+    const target = selectedTarget()
+    if (!target || live(current,target)) return
+    loadPage()
+    if (clearingPage===pageUrl()) return
+    setRegionMode(false)
+    editor.hidden = true
+    hover = null
+    relocateHint.textContent = '点击页面元素、划选文字或框选区域，替换失效的标注位置'
+    setRelocating(true)
+    positionToolbar()
+    cancelPair.focus({preventScroll:true})
+  }
+  function replaceStaleTarget(candidate,point) {
+    if (!relocating || !current || !candidate) return false
+    if (matchesOtherTarget(candidate)) {
+      relocateHint.textContent = '这个区域已在同一条标注中，请选另一个位置'
+      return false
+    }
+    const item = current
+    const index = activeTarget
+    item.targets[index] = candidate
+    // 旧截图对应失效前的目标，重新选点后移除，避免导出误导性画面。
+    delete item.screenshot
+    setRelocating(false)
+    saveItem(item)
+    openEditor(item,index,point)
+    status.textContent = '已重新选点，标注恢复生效。'
+    return true
   }
   function startPairing() {
     if (!current || current.targets.length<1 || current.targets.length>=maxTargets || current.url!==pageUrl()) return
@@ -1590,6 +1641,7 @@
     anchor = point
     hover = null
     setPairing(false)
+    setRelocating(false)
     const target = selectedTarget()
     const onPage = live(item,target)
     if (editor.parentNode!==root) root.append(editor)
@@ -1606,7 +1658,7 @@
     const src = target && sourceLabel(target.source)
     sourceLabelEl.hidden = sourceText.hidden = !src
     sourceText.textContent = src || ''
-    editorMessage.textContent = !target || onPage?'':'页面上暂时找不到此区域，仍可修改说明。'
+    editorMessage.textContent = !target || onPage?'':'页面上暂时找不到此区域，仍可修改说明。点「重新选点」可指定新位置。'
     parent.disabled = !onPage || isText || isRegion || !target.el?.parentElement || target.el===document.body
     child.disabled = !onPage || isText || isRegion || !directChildren(target.el).length
     children.hidden = true
@@ -1624,6 +1676,7 @@
     pair.hidden = item.targets.length<1 || item.targets.length>=maxTargets || isText
     pair.disabled = item.url!==pageUrl()
     unpair.hidden = item.targets.length<2
+    relocate.hidden = onPage || !target
     removeCurrent.hidden = !target
     note.value = item.note
     expected.value = item.expected
@@ -1705,6 +1758,7 @@
     modeButton.title = (picking?'标注模式，点击切换到浏览':'浏览模式，点击切换到标注')+'（'+toggleText+'）'
     hint.textContent = !picking ? toggleText+' 切回标注。'
       : pairing ? pairHint.textContent
+      : relocating ? relocateHint.textContent
       : regionMode ? '拖动框选任意区域（Canvas / 图表等），再次点「框选区域」返回元素点选。'
       : '点击页面元素或划选文字填写需求。'+toggleText+' 或 '+browseText+' 切换浏览。'
   }
@@ -1732,9 +1786,11 @@
     modeButton.setAttribute('aria-label',on?'标注模式':'浏览模式')
     modeButton.setAttribute('aria-pressed',String(on))
     regionButton.hidden = !on
-    if (!on) setRegionMode(false)
-    else updateShortcutHints()
-    if (!on && current) closeEditor()
+    if (!on) {
+      setRegionMode(false)
+      setRelocating(false)
+      if (current) closeEditor()
+    } else updateShortcutHints()
     positionToolbar()
     refreshMarks()
   }
@@ -1784,6 +1840,10 @@
     if (clearingPage===pageUrl()) return
     const rect = targetRect(target)
     const point = {x:clamp(e.clientX-rect.left,0,Math.min(20,rect.width)),y:clamp(e.clientY-rect.top,0,Math.min(20,rect.height))}
+    if (relocating) {
+      replaceStaleTarget(target,point)
+      return
+    }
     if (pairing) {
       if (current.targets.length>=maxTargets) {
         pairHint.textContent = '最多关联 '+maxTargets+' 个区域'
@@ -1843,6 +1903,10 @@
     if (clearingPage===pageUrl()) return
     const rect = targetRect(target)
     const point = rect ? {x:clamp(e.clientX-rect.left,0,Math.min(20,rect.width)),y:clamp(e.clientY-rect.top,0,Math.min(20,rect.height))} : null
+    if (relocating) {
+      replaceStaleTarget(target,point)
+      return
+    }
     openEditor(createItem([target]),0,point)
   }
   shield.onpointerleave = ()=>{
@@ -1874,6 +1938,10 @@
     const target = capture(el)
     const rect = el.getBoundingClientRect()
     const point = {x:e.clientX-rect.left,y:e.clientY-rect.top}
+    if (relocating) {
+      replaceStaleTarget(target,point)
+      return
+    }
     if (pairing) {
       if (current.targets.some(existing=>existing.el===el || existing.selector===target.selector)) {
         pairHint.textContent = '这个区域已选中，请点击另一个元素'
@@ -1942,7 +2010,7 @@
       e.preventDefault()
       e.stopImmediatePropagation()
       if (e.repeat) return
-      if (escape && pairing) openEditor(current,activeTarget,anchor)
+      if (escape && (pairing || relocating)) openEditor(current,activeTarget,anchor)
       else if (finish) closeEditor(true)
       else mode(toggle && !picking)
     }

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ClipMark · 页面批注",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "选中页面元素或划选文字，记录修改需求，可附带局部截图并复制为 Markdown。",
   "permissions": [
     "activeTab",
