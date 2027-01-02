@@ -61,6 +61,11 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
     chrome.runtime.openOptionsPage().then(()=>respond({ok:true}),()=>respond({ok:false}))
     return true
   }
+  if (message?.type==='clipmark:screenshot') {
+    chrome.tabs.captureVisibleTab(sender.tab.windowId,{format:'jpeg',quality:80})
+      .then(dataUrl=>respond({ok:true,dataUrl}),()=>respond({ok:false}))
+    return true
+  }
   if (message?.type!=='clipmark:annotations') return
   const {url,id,record,clearPage} = message
   const key = 'annotations:'+url

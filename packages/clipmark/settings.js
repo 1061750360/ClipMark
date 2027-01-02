@@ -27,6 +27,14 @@
       defaultValue:false
     },
     {
+      key:'capture.screenshots',
+      label:'标注附带截图',
+      description:'生成标注时截取目标区域并画出编号圆点，仅保存在本机。画面可能含敏感信息，导出时需另行勾选才会附带。',
+      type:'boolean',
+      defaultValue:false,
+      extensionOnly:true
+    },
+    {
       key:'shortcut.toggleMode',
       label:'切换标注 / 浏览模式',
       description:'在标注模式与浏览模式之间切换。',
@@ -334,6 +342,7 @@
     }
 
     for (const option of options) {
+      if (option.extensionOnly && !extension) continue
       const target = option.type==='shortcut' ? shortcutsContainer : displayContainer
       const row = document.createElement('label')
       row.className = 'setting'

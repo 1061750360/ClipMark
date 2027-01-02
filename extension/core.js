@@ -20,6 +20,16 @@
   function renderExport(pages) {
     return (exporters.get(exportFormat) || exporters.get('markdown')).render(pages) || ''
   }
+  // 截图由宿主适配器提供（bridge.screenshot，返回当前视口的 data URL）；
+  // core 负责裁剪目标外扩区域、画编号圆点、压缩并按需写入导出文本。
+  const canScreenshot = typeof bridge.screenshot==='function'
+  let captureScreenshots = false
+  let includeScreenshots = false
+  let capturingShot = false
+  const shotPadding = 40
+  const shotMaxWidth = 1200
+  const shotQuality = 0.8
+  const shotMaxChars = 500000
   const maxTargets = 5
   const regionLabel = index=>String.fromCharCode(65+index)
 
@@ -329,7 +339,7 @@
   const historyPanel = add(listColumn,'div')
   historyPanel.hidden = true
   const previewColumn = add(columns,'section','details-column preview-column')
-  add(previewColumn,'h2','column-title','Markdown 预览')
+  add(previewColumn,'h2','column-title','导出预览')
   const editor = add(root,'section','editor')
   editor.hidden = true
   editor.setAttribute('aria-label','编辑标注')
@@ -353,6 +363,21 @@
   expected.placeholder = '改完后应看到什么？'
   expected.setAttribute('aria-label','预期结果')
   expectedField.ontoggle = positionToolbar
+  const shotRow = add(editor,'div','row')
+  const recapture = add(shotRow,'button','','截取截图',()=>{
+    if (!current) return
+    takeScreenshot(current).then(ok=>{
+      if (ok) status.textContent = '截图已更新，导出时勾选「附带截图」即可包含。'
+    })
+  })
+  const copyShot = add(shotRow,'button','','复制截图',copyScreenshotImage)
+  const removeShot = add(shotRow,'button','','移除截图',()=>{
+    if (!current) return
+    delete current.screenshot
+    saveItem(current)
+    updateShotButtons()
+    update()
+  })
   const actions = add(editor,'div','row')
   const parent = add(actions,'button','','选父元素',()=>replaceTarget(selectedTarget()?.el?.parentElement))
   const child = add(actions,'button','','选子元素',showChildren)
@@ -379,6 +404,11 @@
   const include = add(label,'input')
   include.type = 'checkbox'
   label.append(' 附带标题与短文案（可能含敏感信息）')
+  const shotLabel = add(previewColumn,'label')
+  const includeShot = add(shotLabel,'input')
+  includeShot.type = 'checkbox'
+  shotLabel.append(' 附带截图（Base64 图片，可能含敏感画面）')
+  includeShot.onchange = update
   const formatRow = add(previewColumn,'div','format-row')
   const formatSelect = add(formatRow,'select')
   formatSelect.setAttribute('aria-label','导出格式')
@@ -400,6 +430,8 @@
   status.setAttribute('role','status')
   const storageStatus = add(previewColumn,'small')
   storageStatus.setAttribute('role','status')
+  const shotStatus = add(previewColumn,'small')
+  shotStatus.setAttribute('role','status')
   async function copyMarkdown() {
     const value = preview.value
     try {
@@ -566,6 +598,126 @@
     if (target.quote) return target.range?.getBoundingClientRect() || null
     return target.el?.getBoundingClientRect() || null
   }
+  // 目标区域外扩 shotPadding 与视口取交集；编号圆点标在每个目标左上角。
+  function shotRegion(item,number) {
+    const marks = []
+    item.targets.forEach((target,index)=>{
+      const rect = targetRect(target)
+      if (!rect || rect.width<=0 || rect.height<=0) return
+      if (Math.min(rect.right,innerWidth)<=Math.max(rect.left,0)) return
+      if (Math.min(rect.bottom,innerHeight)<=Math.max(rect.top,0)) return
+      marks.push({rect,label:String(number)+(item.targets.length>1?regionLabel(index):'')})
+    })
+    if (!marks.length) return null
+    const left = Math.min(...marks.map(mark=>mark.rect.left))
+    const top = Math.min(...marks.map(mark=>mark.rect.top))
+    const right = Math.max(...marks.map(mark=>mark.rect.right))
+    const bottom = Math.max(...marks.map(mark=>mark.rect.bottom))
+    const x = Math.max(0,Math.floor(left-shotPadding))
+    const y = Math.max(0,Math.floor(top-shotPadding))
+    const w = Math.min(innerWidth,Math.ceil(right+shotPadding))-x
+    const h = Math.min(innerHeight,Math.ceil(bottom+shotPadding))-y
+    return w>0 && h>0 ? {x,y,w,h,marks} : null
+  }
+  function loadImage(dataUrl) {
+    return new Promise((resolve,reject)=>{
+      const img = new Image()
+      img.onload = ()=>resolve(img)
+      img.onerror = reject
+      img.src = dataUrl
+    })
+  }
+  async function takeScreenshot(item) {
+    if (!canScreenshot || !captureScreenshots || !item || item.url!==pageUrl() || capturingShot) return false
+    const number = items.indexOf(item)+1
+    const region = shotRegion(item,number)
+    if (!region) {
+      status.textContent = '目标不在当前视口内，滚动到可见区域后再截取截图。'
+      return false
+    }
+    capturingShot = true
+    const previous = host.style.getPropertyValue('display')
+    // 隐藏浮层，避免 ClipMark 自身 UI 遮挡被截取的画面。
+    host.style.setProperty('display','none','important')
+    try {
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+      const dataUrl = await bridge.screenshot({x:region.x,y:region.y,w:region.w,h:region.h})
+      if (!dataUrl || !dataUrl.startsWith('data:image/')) throw new Error('empty screenshot')
+      const img = await loadImage(dataUrl)
+      const scaleX = img.naturalWidth/innerWidth || 1
+      const scaleY = img.naturalHeight/innerHeight || scaleX
+      const outScale = Math.min(1,shotMaxWidth/(region.w*scaleX))
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1,Math.round(region.w*scaleX*outScale))
+      canvas.height = Math.max(1,Math.round(region.h*scaleY*outScale))
+      const ctx = canvas.getContext('2d')
+      ctx.drawImage(img,region.x*scaleX,region.y*scaleY,region.w*scaleX,region.h*scaleY,
+        0,0,canvas.width,canvas.height)
+      const factor = canvas.width/region.w
+      for (const {rect,label} of region.marks) {
+        const x = (rect.left-region.x)*factor
+        const y = (rect.top-region.y)*factor
+        const w = rect.width*factor
+        const h = rect.height*factor
+        ctx.strokeStyle = '#6340e6'
+        ctx.lineWidth = Math.max(2,2*factor)
+        ctx.strokeRect(x,y,w,h)
+        const radius = Math.max(11,12*factor)
+        const cx = x+radius, cy = y+radius
+        ctx.beginPath()
+        ctx.arc(cx,cy,radius,0,Math.PI*2)
+        ctx.fillStyle = '#6340e6'
+        ctx.fill()
+        ctx.lineWidth = Math.max(2,2*factor)
+        ctx.strokeStyle = 'white'
+        ctx.stroke()
+        ctx.fillStyle = 'white'
+        ctx.font = 'bold '+Math.round((label.length>2?10:12)*factor)+'px system-ui,sans-serif'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(label,cx,cy+factor/2)
+      }
+      let result = canvas.toDataURL('image/jpeg',shotQuality)
+      if (result.length>shotMaxChars) result = canvas.toDataURL('image/jpeg',0.6)
+      if (result.length>shotMaxChars) {
+        status.textContent = '截图体积过大，已跳过保存。'
+        return false
+      }
+      item.screenshot = result
+      saveItem(item)
+      update()
+      return true
+    } catch (err) {
+      status.textContent = '截图失败，标注仍已保存。'
+      return false
+    } finally {
+      host.style.setProperty('display',previous,'important')
+      capturingShot = false
+      updateShotButtons()
+    }
+  }
+  async function copyScreenshotImage() {
+    const dataUrl = current?.screenshot
+    if (!dataUrl) return
+    try {
+      const blob = await (await fetch(dataUrl)).blob()
+      await navigator.clipboard.write([new ClipboardItem({[blob.type||'image/jpeg']:blob})])
+      status.textContent = '已复制截图，可直接粘贴到支持图片的对话框。'
+    } catch {
+      status.textContent = '浏览器限制了图片复制，可勾选「附带截图」后复制文本。'
+    }
+  }
+  function updateShotButtons() {
+    const item = current
+    const number = item ? items.indexOf(item)+1 : 0
+    const onPage = Boolean(item && item.url===pageUrl() && item.targets.some(target=>live(item,target)))
+    const available = Boolean(canScreenshot && captureScreenshots && onPage && shotRegion(item,number))
+    recapture.hidden = !available
+    recapture.textContent = item?.screenshot ? '更新截图' : '截取截图'
+    copyShot.hidden = !item?.screenshot
+    removeShot.hidden = !item?.screenshot
+    shotRow.hidden = recapture.hidden && copyShot.hidden && removeShot.hidden
+  }
 
   function pageCopy(item,target) {
     const el = target.el
@@ -623,9 +775,10 @@
     }
   }
   // 协作预留：读取时向后兼容。旧数据缺新字段时补默认值，新字段随保存往返不丢失。
-  function restoreItem({id,url,note,expected='',targets,createdAt,status,batchId,author,...legacyTarget}) {
+  function restoreItem({id,url,note,expected='',targets,createdAt,status,batchId,author,screenshot,...legacyTarget}) {
     return {id,url,note,expected,targets:targets || [legacyTarget],
-      createdAt:createdAt ?? null,status:status ?? 'open',batchId:batchId ?? null,author:author ?? null}
+      createdAt:createdAt ?? null,status:status ?? 'open',batchId:batchId ?? null,author:author ?? null,
+      screenshot:screenshot || undefined}
   }
   function loadPage() {
     const url = pageUrl()
@@ -991,6 +1144,9 @@
   function exportable(item) {
     return hasContent(item) && (!item.targets.length || exportTargets(item).length>0)
   }
+  function shotEmbed(item,number) {
+    return includeScreenshots && item.screenshot ? '![标注 '+number+' 截图]('+item.screenshot+')' : null
+  }
   function formatPage(url,entries) {
     const targets = entries.flatMap(({targets})=>targets)
     const view = targets[0]?.view
@@ -1019,9 +1175,11 @@
           视口宽高:sharedView ? undefined : target.view,
           滚动偏移:sharedScroll ? undefined : target.scroll,
           '视口内 x,y,w,h（px）':target.rect,
-          '布局 / 字号 / 前景 / 背景 / 内边距 / 圆角':target.style
+           '布局 / 字号 / 前景 / 背景 / 内边距 / 圆角':target.style
         }))
       })
+      const shot = shotEmbed(item,number)
+      if (shot) lines.push(shot)
       return lines.join('\n\n')
     })
     return ['## 页面',heading,...sections].join('\n\n')
@@ -1045,6 +1203,7 @@
         expected:item.expected || undefined,
         status:item.status || 'open',
         createdAt:item.createdAt || undefined,
+        screenshot:includeScreenshots ? item.screenshot || undefined : undefined,
         targets:plainTargets(targets)
       }))
     }))
@@ -1062,6 +1221,8 @@
           if (target.quote) lines.push('  - 选中文字：「'+target.quote+'」（<'+target.tag+'>，`'+target.selector+'`）')
           else lines.push('  - 元素 <'+target.tag+'>，选择器 `'+target.selector+'`')
         }
+        const shot = shotEmbed(item,number)
+        if (shot) lines.push('  - '+shot)
       }
       lines.push('')
     }
@@ -1077,6 +1238,8 @@
         for (const target of targets) {
           lines.push('   - '+(target.quote?'选中文字「'+target.quote+'」，':'')+'<'+target.tag+'> 选择器 `'+target.selector+'`')
         }
+        const shot = shotEmbed(item,number)
+        if (shot) lines.push('   截图：'+shot)
       }
       lines.push('')
     }
@@ -1109,6 +1272,10 @@
       if (!pages.has(item.url)) pages.set(item.url,[])
       pages.get(item.url).push({item,number:index+1,targets:exportTargets(item)})
     })
+    const shotCount = items.filter(item=>item.url===pageUrl() && item.screenshot && exportable(item)).length
+    includeShot.disabled = !shotCount
+    includeScreenshots = includeShot.checked && shotCount>0
+    shotStatus.textContent = shotCount ? '本页 '+shotCount+' 条含截图'+(includeScreenshots?'（已包含在导出中）':'（导出时勾选「附带截图」可附带）') : ''
     preview.value = renderExport(pages)
     clearTimeout(copyFeedback)
     updateCopyLabel()
@@ -1116,6 +1283,7 @@
     updateAllDoneButton()
     status.textContent = blank?'空白标注不导出。':stale?'已失效的标注不导出。':''
     updateStorageStatus()
+    updateShotButtons()
   }
   note.oninput = expected.oninput = ()=>{
     current.note = note.value
@@ -1300,9 +1468,11 @@
     items.push(item)
     saveItem(item)
     renderItems()
+    if (canScreenshot && captureScreenshots) takeScreenshot(item)
   }
   function closeEditor(restoreFocus=false) {
     if (!current) return
+    const finished = current
     if (current===draft) commitDraft()
     const pin = markers.get(selectedTarget())?.pin
     const fallback = current.targets.length ? modeButton : addSuggestion
@@ -1312,6 +1482,7 @@
     anchor = null
     list.querySelector('.active')?.classList.remove('active')
     positionToolbar()
+    if (canScreenshot && captureScreenshots && !finished.screenshot && hasContent(finished)) takeScreenshot(finished)
     if (restoreFocus) (pin && !pin.hidden?pin:fallback).focus({preventScroll:true})
   }
   function positionEditor(rect) {
@@ -1647,6 +1818,8 @@
   settings.subscribe(values=>{
     showOutlines = values['display.outlines']
     showInBrowse = values['display.browseMarks']
+    captureScreenshots = values['capture.screenshots']
+    updateShotButtons()
     shortcuts = {
       'shortcut.toggleMode':values['shortcut.toggleMode'],
       'shortcut.closeEditor':values['shortcut.closeEditor'],

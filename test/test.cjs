@@ -11,7 +11,7 @@ async function main(){
   fs.writeFileSync(script,fs.readFileSync(script,'utf8').replace("mode:'closed'","mode:'open'"))
   // Grant only the mocked origin in this disposable test copy to simulate activeTab.
   const file = path.join(dir,'manifest.json')
-  fs.writeFileSync(file,JSON.stringify({...require(file),host_permissions:['http://localhost/*']}))
+  fs.writeFileSync(file,JSON.stringify({...require(file),host_permissions:['<all_urls>']}))
   const ctx = await chromium.launchPersistentContext('',{
     channel:'chromium',executablePath:process.env.PINS_BROWSER,
     args:['--disable-extensions-except='+dir,'--load-extension='+dir]
@@ -107,7 +107,7 @@ async function main(){
     await fold.click()
     const expanded=await details.boundingBox()
     assert.ok(expanded.y>=0 && expanded.y+expanded.height<moved.y)
-    await p.locator('aside input').check()
+    await p.getByRole('checkbox',{name:'附带标题与短文案（可能含敏感信息）'}).check()
     const md=await preview.inputValue()
     assert.doesNotMatch(md,/TOKEN|PRIVATE|SECRET/)
     assert.match(md,/work#\/board/)
@@ -184,6 +184,61 @@ async function main(){
     const browseMarks=optionsPage.getByRole('checkbox',{name:'浏览模式显示标注',exact:true})
     assert.equal(await outlines.isChecked(),true)
     assert.equal(await browseMarks.isChecked(),false)
+    // 标注截图：设置默认关闭；开启后新标注自动附带局部 JPEG，导出需单独勾选
+    const captureShots=optionsPage.getByRole('checkbox',{name:'标注附带截图',exact:true})
+    assert.equal(await captureShots.isChecked(),false)
+    await captureShots.check()
+    await optionsPage.getByRole('status').getByText('设置已保存').waitFor()
+    const shotCheckbox=p.getByRole('checkbox',{name:'附带截图（Base64 图片，可能含敏感画面）'})
+    assert.equal(await shotCheckbox.isDisabled(),true)
+    await p.bringToFront()
+    await p.getByRole('button',{name:'收起',exact:true}).click()
+    await hit('h1')
+    await note.fill('截图回归检查')
+    await p.keyboard.press('Control+Enter')
+    await p.getByRole('button',{name:'详情',exact:true}).click()
+    await p.waitForFunction(()=>{
+      const root=document.querySelector('clipmark-overlay').shadowRoot
+      const label=[...root.querySelectorAll('label')].find(l=>l.textContent.includes('附带截图'))
+      return label && !label.querySelector('input').disabled
+    },null,{timeout:10000})
+    assert.equal(await shotCheckbox.isDisabled(),false)
+    const withoutShot=await preview.inputValue()
+    assert.doesNotMatch(withoutShot,/data:image\/jpeg/)
+    await shotCheckbox.check()
+    const withShot=await preview.inputValue()
+    const shotMatch=withShot.match(/!\[标注 (\d+) 截图\]\(data:image\/jpeg;base64,([A-Za-z0-9+/=]+)\)/)
+    assert.ok(shotMatch,'导出的 Markdown 应包含内联 JPEG 截图')
+    const shotBuffer=Buffer.from(shotMatch[2],'base64')
+    assert.equal(shotBuffer.subarray(0,3).toString('hex'),'ffd8ff')
+    assert.ok(shotBuffer.length>1000 && shotBuffer.length<500000)
+    await format.selectOption({label:'JSON'})
+    const shotJson=JSON.parse(await preview.inputValue())
+    assert.match(shotJson[0].items.find(item=>item.note==='截图回归检查').screenshot,/^data:image\/jpeg;base64,/)
+    await format.selectOption({label:'Markdown'})
+    assert.equal(await preview.inputValue(),withShot)
+    await shotCheckbox.uncheck()
+    assert.equal(await preview.inputValue(),withoutShot)
+    // 编辑窗：可手动更新、复制或移除截图
+    await p.locator('nav .entry-note').nth(Number(shotMatch[1])-1).click()
+    await p.getByRole('button',{name:'更新截图',exact:true}).waitFor()
+    await p.getByRole('button',{name:'复制截图',exact:true}).waitFor()
+    await p.getByRole('button',{name:'移除截图',exact:true}).click()
+    await shotCheckbox.waitFor({state:'attached'})
+    await p.waitForFunction(()=>{
+      const root=document.querySelector('clipmark-overlay').shadowRoot
+      const label=[...root.querySelectorAll('label')].find(l=>l.textContent.includes('附带截图'))
+      return label && label.querySelector('input').disabled
+    })
+    await p.getByRole('button',{name:'截取截图',exact:true}).click()
+    await p.waitForFunction(()=>{
+      const root=document.querySelector('clipmark-overlay').shadowRoot
+      const label=[...root.querySelectorAll('label')].find(l=>l.textContent.includes('附带截图'))
+      return label && !label.querySelector('input').disabled
+    },null,{timeout:10000})
+    await p.keyboard.press('Control+Enter')
+    await p.locator('nav').getByRole('button',{name:'删除标注 '+shotMatch[1],exact:true}).click()
+    await captureShots.uncheck()
     await outlines.uncheck()
     await region.waitFor({state:'hidden'})
     await pin.waitFor()

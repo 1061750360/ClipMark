@@ -14,5 +14,10 @@
     chrome.runtime.sendMessage({type:'clipmark:open-settings'}).then(response=>{
       if (!response?.ok) throw new Error('Cannot open ClipMark settings')
     })
-  globalThis.ClipMarkCore?.({annotations,history,openSettings})
+  const screenshot = rect =>
+    chrome.runtime.sendMessage({type:'clipmark:screenshot',rect}).then(result=>{
+      if (!result?.ok || !result.dataUrl) throw new Error('ClipMark screenshot failed')
+      return result.dataUrl
+    })
+  globalThis.ClipMarkCore?.({annotations,history,openSettings,screenshot})
 })()
