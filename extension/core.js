@@ -86,6 +86,8 @@
     .box,.region{position:absolute;border:2px solid var(--outline);border-radius:3px;pointer-events:none}
     .box{background:#7454ff18}
     .sel{position:absolute;background:#7454ff38;border-radius:2px;pointer-events:none}
+    .drag-rect{position:absolute;border:2px dashed var(--outline);background:#7454ff22;border-radius:3px;pointer-events:none}
+    .shield.region-picking{cursor:crosshair}
     .pin{position:absolute;top:0;left:0;pointer-events:auto;border:2px solid white;border-radius:50%;background:var(--pin);color:var(--number);font:bold 12px system-ui;width:25px;height:25px;padding:0;box-shadow:0 2px 7px #30234640}
     .pin::after{content:"";position:absolute;top:50%;left:50%;width:10px;height:10px;background:var(--pin);clip-path:path("M 0 0 Q 5 1 8 3.5 Q 10 5 8 6.5 Q 5 9 0 10 Z");transform:translate(-50%,-50%) rotate(var(--pin-angle,90deg)) translateX(13px);pointer-events:none}
     .browsing .pin,.pairing .pin{pointer-events:none}
@@ -204,6 +206,7 @@
   let archivingPage, historyView = false, historyBatches = []
   const undoStack = []
   let selecting, textPicked
+  let regionMode = false, regionDrag = null, regionPicked = false
   let activeTarget = 0, pairing = false
   const loadedPages = new Set()
   const pendingWrites = new Map()
@@ -223,6 +226,8 @@
   const regions = add(marks,'div')
   const box = add(marks,'div','box')
   const selBoxes = add(marks,'div')
+  const dragRect = add(marks,'div','drag-rect')
+  dragRect.hidden = true
   const pins = add(marks,'div')
   const panel = add(root,'aside')
   const header = add(panel,'header')
@@ -236,6 +241,11 @@
   const browseIcon = modeButton.children[1]
   browseIcon.setAttribute('hidden','')
   modeButton.setAttribute('aria-keyshortcuts',settings.formatShortcut(shortcuts['shortcut.toggleMode']))
+  const regionButton = add(header,'button','icon-btn','',()=>setRegionMode(!regionMode))
+  regionButton.append(icon('area'))
+  regionButton.setAttribute('aria-label','框选区域')
+  regionButton.setAttribute('aria-pressed','false')
+  regionButton.title = '框选区域：拖动绘制矩形，标注 Canvas / 图表等无法按元素选点的区域'
   const addSuggestion = add(header,'button','icon-btn add-suggestion','',startSuggestion)
   addSuggestion.append(icon('page'))
   addSuggestion.setAttribute('aria-label','添加页面建议')
@@ -350,6 +360,8 @@
   const targetTabs = add(editor,'div','target-tabs')
   const selectorLabel = add(editor,'span','selector-label','CSS 选择器')
   const selectorText = add(editor,'code','selector-code')
+  const coordLabel = add(editor,'span','selector-label','区域坐标（页面 x,y,w,h）')
+  const coordText = add(editor,'code','coord-code')
   const sourceLabelEl = add(editor,'span','selector-label','源码位置')
   const sourceText = add(editor,'code','source-code')
   const editorMessage = add(editor,'small','editor-message')
@@ -595,6 +607,31 @@
       style:[css.display,css.fontSize,css.color,css.backgroundColor,css.padding,css.borderRadius].join(' / ')}
   }
 
+  // 手动框选区域：记录相对文档的坐标，滚动后仍能重定位；无 CSS 选择器与 DOM 引用，
+  // 覆盖 Canvas / 图表 / 复杂叠加层等无法按元素选点的场景。
+  const minRegionSize = 8
+  function captureRegion(x1,y1,x2,y2) {
+    const left = Math.round(Math.min(x1,x2))
+    const top = Math.round(Math.min(y1,y2))
+    const width = Math.round(Math.abs(x2-x1))
+    const height = Math.round(Math.abs(y2-y1))
+    if (width<minRegionSize || height<minRegionSize) return null
+    const sx = Math.round(scrollX), sy = Math.round(scrollY)
+    const previous = host.style.getPropertyValue('display')
+    host.style.setProperty('display','none','important')
+    let under = null
+    try {
+      under = document.elementFromPoint(clamp(left+width/2,0,innerWidth-1),clamp(top+height/2,0,innerHeight-1))
+    } finally {
+      host.style.setProperty('display',previous,'important')
+    }
+    if (!under || under===host || under===document.documentElement) under = null
+    return {region:true, selector:'', tag:'region', source:sourceLocation(under) || undefined,
+      docRect:[left+sx,top+sy,width,height],
+      view:[innerWidth,innerHeight], scroll:[sx,sy],
+      rect:[left,top,width,height]}
+  }
+
   const maxQuoteLength = 400
   const contextLength = 40
   function textOf(el) {
@@ -709,6 +746,12 @@
     target.range = range
   }
   function targetRect(target) {
+    if (target.region) {
+      const [x,y,w,h] = target.docRect || []
+      if (x===undefined) return null
+      const left = x-Math.round(scrollX), top = y-Math.round(scrollY)
+      return {left,top,width:w,height:h,right:left+w,bottom:top+h}
+    }
     if (target.quote) return target.range?.getBoundingClientRect() || null
     return target.el?.getBoundingClientRect() || null
   }
@@ -871,7 +914,7 @@
   function resolveItem(item) {
     if (item.url!==pageUrl()) return
     for (const target of item.targets) {
-      if (target.el?.isConnected) continue
+      if (target.region || target.el?.isConnected) continue
       if (target.quote) {
         try {
           resolveTextTarget(target)
@@ -1253,7 +1296,7 @@
   function exportTargets(item) {
     // 失效检测只在当前页有意义；其他页面的标注照常按已存选择器导出。
     if (item.url!==pageUrl()) return item.targets
-    return item.targets.filter(target=>target.el?.isConnected)
+    return item.targets.filter(target=>target.region || target.el?.isConnected)
   }
   function exportable(item) {
     return hasContent(item) && (!item.targets.length || exportTargets(item).length>0)
@@ -1281,8 +1324,9 @@
         lines.push(item.targets.length>1 ? '#### 区域 '+regionLabel(item.targets.indexOf(target)) : '#### 定位参考')
         lines.push(referenceLines({
           源码位置:sourceLabel(target.source) || undefined,
-          元素:target.tag,
-          CSS选择器:target.selector,
+          元素:target.region ? '框选区域' : target.tag,
+          CSS选择器:target.selector || undefined,
+          '页面坐标 x,y,w,h（px）':target.docRect,
           选中文字:target.quote ? '「'+target.quote+'」' : undefined,
           前文:target.quote && target.before ? '…'+target.before : undefined,
           后文:target.quote && target.after ? target.after+'…' : undefined,
@@ -1335,7 +1379,8 @@
         for (const target of targets) {
           const src = sourceLabel(target.source)
           if (src) lines.push('  - 源码位置：`'+src+'`')
-          if (target.quote) lines.push('  - 选中文字：「'+target.quote+'」（<'+target.tag+'>，`'+target.selector+'`）')
+          if (target.region) lines.push('  - 框选区域，页面坐标 x,y,w,h：`'+target.docRect.join(', ')+'`')
+          else if (target.quote) lines.push('  - 选中文字：「'+target.quote+'」（<'+target.tag+'>，`'+target.selector+'`）')
           else lines.push('  - 元素 <'+target.tag+'>，选择器 `'+target.selector+'`')
         }
         const shot = shotEmbed(item,number)
@@ -1355,7 +1400,8 @@
         for (const target of targets) {
           const src = sourceLabel(target.source)
           if (src) lines.push('   源码位置：`'+src+'`')
-          lines.push('   - '+(target.quote?'选中文字「'+target.quote+'」，':'')+'<'+target.tag+'> 选择器 `'+target.selector+'`')
+          if (target.region) lines.push('   - 框选区域，页面坐标 x,y,w,h：`'+target.docRect.join(', ')+'`')
+          else lines.push('   - '+(target.quote?'选中文字「'+target.quote+'」，':'')+'<'+target.tag+'> 选择器 `'+target.selector+'`')
         }
         const shot = shotEmbed(item,number)
         if (shot) lines.push('   截图：'+shot)
@@ -1367,6 +1413,7 @@
   }
   function entryLabel(item) {
     const target = item.targets[0]
+    if (target?.region) return '框选区域'
     if (target?.quote) return '文字 <'+target.tag+'>'
     return item.targets.length>1 ? '关联 '+item.targets.length+' 个区域' : item.targets.length ? targetLabel(item.targets[0].tag) : '页面级建议'
   }
@@ -1414,7 +1461,7 @@
   include.onchange = update
 
   function live(item,target) {
-    return target?.el?.isConnected && item.url===pageUrl()
+    return Boolean(target && (target.region || target.el?.isConnected) && item.url===pageUrl())
   }
   function selectedTarget() {
     return current?.targets[activeTarget]
@@ -1468,6 +1515,7 @@
     pairPrompt.hidden = !on
     pins.inert = on || !picking
     pins.classList.toggle('pairing',on)
+    updateShortcutHints()
   }
   function startPairing() {
     if (!current || current.targets.length<1 || current.targets.length>=maxTargets || current.url!==pageUrl()) return
@@ -1547,17 +1595,20 @@
     if (editor.parentNode!==root) root.append(editor)
     editor.setAttribute('aria-label',target?'编辑标注':'编辑页面建议')
     const isText = Boolean(target?.quote)
+    const isRegion = Boolean(target?.region)
     targetName.replaceChildren(icon(isText?'text':target?'area':'page'),
-      document.createTextNode(target?(isText?'文字 <'+target.tag+'>':targetLabel(target.tag)):'页面级建议'))
-    selectorLabel.hidden = selectorText.hidden = !target
-    selectorText.textContent = target?.selector || ''
+      document.createTextNode(target?(isRegion?'框选区域':isText?'文字 <'+target.tag+'>':targetLabel(target.tag)):'页面级建议'))
+    selectorLabel.hidden = selectorText.hidden = !target || isRegion
+    selectorText.textContent = isRegion ? '' : target?.selector || ''
     selectorText.scrollTop = 0
+    coordLabel.hidden = coordText.hidden = !isRegion
+    coordText.textContent = isRegion ? target.docRect.join(', ') : ''
     const src = target && sourceLabel(target.source)
     sourceLabelEl.hidden = sourceText.hidden = !src
     sourceText.textContent = src || ''
     editorMessage.textContent = !target || onPage?'':'页面上暂时找不到此区域，仍可修改说明。'
-    parent.disabled = !onPage || isText || !target.el.parentElement || target.el===document.body
-    child.disabled = !onPage || isText || !directChildren(target.el).length
+    parent.disabled = !onPage || isText || isRegion || !target.el?.parentElement || target.el===document.body
+    child.disabled = !onPage || isText || isRegion || !directChildren(target.el).length
     children.hidden = true
     child.setAttribute('aria-expanded','false')
     targetTabs.replaceChildren()
@@ -1566,10 +1617,10 @@
       item.targets.forEach((area,n)=>{
         const tab = add(targetTabs,'button',n===index?'active':'','区域 '+regionLabel(n),()=>selectTarget(item,n))
         tab.setAttribute('aria-pressed',String(n===index))
-        tab.title = targetLabel(area.tag)+' · '+area.selector
+        tab.title = area.region ? '框选区域 · '+area.docRect.join(', ') : targetLabel(area.tag)+' · '+area.selector
       })
     }
-    parent.hidden = child.hidden = !target || isText
+    parent.hidden = child.hidden = !target || isText || isRegion
     pair.hidden = item.targets.length<1 || item.targets.length>=maxTargets || isText
     pair.disabled = item.url!==pageUrl()
     unpair.hidden = item.targets.length<2
@@ -1652,9 +1703,21 @@
     const browseText = settings.formatShortcut(shortcuts['shortcut.browseMode'])
     modeButton.setAttribute('aria-keyshortcuts',toggleText)
     modeButton.title = (picking?'标注模式，点击切换到浏览':'浏览模式，点击切换到标注')+'（'+toggleText+'）'
-    hint.textContent = picking
-      ? '点击页面元素填写需求。'+toggleText+' 或 '+browseText+' 切换浏览。'
-      : toggleText+' 切回标注。'
+    hint.textContent = !picking ? toggleText+' 切回标注。'
+      : pairing ? pairHint.textContent
+      : regionMode ? '拖动框选任意区域（Canvas / 图表等），再次点「框选区域」返回元素点选。'
+      : '点击页面元素或划选文字填写需求。'+toggleText+' 或 '+browseText+' 切换浏览。'
+  }
+  function setRegionMode(on) {
+    regionMode = Boolean(on && picking)
+    regionDrag = null
+    dragRect.hidden = true
+    regionButton.classList.toggle('active',regionMode)
+    regionButton.setAttribute('aria-pressed',String(regionMode))
+    shield.classList.toggle('region-picking',regionMode)
+    hover = null
+    updateShortcutHints()
+    refreshMarks()
   }
   function mode(on) {
     picking = on
@@ -1668,7 +1731,9 @@
     browseIcon.toggleAttribute('hidden',on)
     modeButton.setAttribute('aria-label',on?'标注模式':'浏览模式')
     modeButton.setAttribute('aria-pressed',String(on))
-    updateShortcutHints()
+    regionButton.hidden = !on
+    if (!on) setRegionMode(false)
+    else updateShortcutHints()
     if (!on && current) closeEditor()
     positionToolbar()
     refreshMarks()
@@ -1706,19 +1771,64 @@
       positionBox(add(selBoxes,'div','sel'),rect)
     }
   }
+  function finishRegionDrag(e) {
+    const drag = regionDrag
+    regionDrag = null
+    dragRect.hidden = true
+    if (!drag) return
+    // 框选模式下吞掉随后的 click，避免误触发元素点选（即使拖动过小未成框）。
+    regionPicked = true
+    const target = captureRegion(drag.x,drag.y,e.clientX,e.clientY)
+    if (!target) return
+    loadPage()
+    if (clearingPage===pageUrl()) return
+    const rect = targetRect(target)
+    const point = {x:clamp(e.clientX-rect.left,0,Math.min(20,rect.width)),y:clamp(e.clientY-rect.top,0,Math.min(20,rect.height))}
+    if (pairing) {
+      if (current.targets.length>=maxTargets) {
+        pairHint.textContent = '最多关联 '+maxTargets+' 个区域'
+        updateShortcutHints()
+        return
+      }
+      const index = current.targets.length
+      current.targets.push(target)
+      saveItem(current)
+      openEditor(current,index,point)
+      return
+    }
+    openEditor(createItem([target]),0,point)
+  }
   shield.onpointerdown = e=>{
-    if (e.button!==0 || pairing) return
+    if (e.button!==0) return
+    if (regionMode) {
+      regionDrag = {x:e.clientX,y:e.clientY}
+      positionBox(dragRect,{left:e.clientX,top:e.clientY,width:0,height:0})
+      dragRect.hidden = false
+      return
+    }
+    if (pairing) return
     const start = caretPoint(e.clientX,e.clientY)
     selecting = start ? {range:start} : null
     clearSel()
   }
   shield.onpointermove = e=>{
+    if (regionMode) {
+      if (regionDrag) positionBox(dragRect,{
+        left:Math.min(regionDrag.x,e.clientX),top:Math.min(regionDrag.y,e.clientY),
+        width:Math.abs(e.clientX-regionDrag.x),height:Math.abs(e.clientY-regionDrag.y)
+      })
+      return
+    }
     hover = hit(e)
     if (!selecting) return
     const end = caretPoint(e.clientX,e.clientY)
     if (end) renderSel(orderedRange(selecting.range,end))
   }
   shield.onpointerup = e=>{
+    if (regionMode) {
+      finishRegionDrag(e)
+      return
+    }
     const drag = selecting
     selecting = null
     if (!drag) return
@@ -1737,6 +1847,10 @@
   }
   shield.onpointerleave = ()=>{
     hover = null
+    if (regionDrag) {
+      regionDrag = null
+      dragRect.hidden = true
+    }
     if (selecting) {
       selecting = null
       clearSel()
@@ -1745,6 +1859,10 @@
   shield.onclick = e=>{
     e.preventDefault()
     e.stopPropagation()
+    if (regionPicked) {
+      regionPicked = false
+      return
+    }
     if (textPicked) {
       textPicked = false
       return
@@ -1876,7 +1994,7 @@
       }
     }
     const target = selectedTarget()
-    if (!editor.hidden && editor.parentNode===root) positionEditor(live(current,target)?target.el.getBoundingClientRect():null)
+    if (!editor.hidden && editor.parentNode===root) positionEditor(live(current,target)?targetRect(target):null)
     frame = requestAnimationFrame(draw)
   }
   // A modal makes siblings inert, even if those siblings are in the top layer.
