@@ -5,9 +5,9 @@ const assert = require('node:assert/strict')
 const {pathToFileURL} = require('node:url')
 async function main(){
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(),'pins-'))
-  fs.cpSync(path.join(__dirname,'extension'),dir,{recursive:true})
+  fs.cpSync(path.join(__dirname,'..','extension'),dir,{recursive:true})
   // Expose the panel to Playwright locators only in the temporary copy.
-  const script = path.join(dir,'pins.js')
+  const script = path.join(dir,'core.js')
   fs.writeFileSync(script,fs.readFileSync(script,'utf8').replace("mode:'closed'","mode:'open'"))
   // Grant only the mocked origin in this disposable test copy to simulate activeTab.
   const file = path.join(dir,'manifest.json')

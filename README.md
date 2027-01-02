@@ -5,7 +5,7 @@ Annotate any webpage, copy structured Markdown feedback, and paste it into Codex
 
 ```
 ClipMark/
-├── extension/        # 扩展本体：manifest + 注入脚本 pins.js + 设置页
+├── extension/        # 扩展本体：core.js 共享核心 + pins.js / adapter-local.js 宿主适配器 + 设置页
 ├── test/
 │   ├── demo.html     # 演示页，双击即可试用，无需安装扩展
 │   └── test.cjs      # Playwright 回归测试

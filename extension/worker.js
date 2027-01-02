@@ -13,7 +13,7 @@ function enqueue(operations,key,operation) {
 }
 
 function inject(tabId) {
-  return chrome.scripting.executeScript({target:{tabId},files:['settings.js','pins.js']})
+  return chrome.scripting.executeScript({target:{tabId},files:['settings.js','core.js','pins.js']})
 }
 
 function toggle(tab) {
