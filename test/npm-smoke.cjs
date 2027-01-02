@@ -1,0 +1,23 @@
+const {chromium} = require('playwright')
+const assert = require('node:assert/strict')
+async function main() {
+  const browser = await chromium.launch({channel:'chromium',executablePath:process.env.PINS_BROWSER})
+  const page = await browser.newPage()
+  const errors = []
+  page.on('pageerror', err => errors.push(err.message))
+  await page.goto('http://localhost:5199/')
+  await page.locator('clipmark-overlay').waitFor({state:'attached'})
+  const h1 = await page.locator('h1').boundingBox()
+  await page.mouse.click(h1.x + h1.width/2, h1.y + h1.height/2)
+  await page.keyboard.insertText('npm 模式下提出的第一条需求')
+  const url = page.url()
+  const stored = await page.evaluate(key => localStorage.getItem(key), 'clipmark:annotations:' + new URL(url).origin + new URL(url).pathname)
+  assert.ok(stored, 'annotation should persist in page localStorage')
+  assert.match(stored, /npm 模式下提出的第一条需求/)
+  assert.match(stored, /"status":"open"/)
+  assert.match(stored, /"createdAt":"/)
+  assert.deepEqual(errors, [])
+  console.log('SMOKE PASS')
+  await browser.close()
+}
+main().catch(e => { console.error(e); process.exitCode = 1 })

@@ -1,0 +1,14 @@
+{
+  "name": "clipmark-npm-demo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite"
+  },
+  "dependencies": {
+    "clipmark": "file:../../packages/clipmark"
+  },
+  "devDependencies": {
+    "vite": "^6.0.0 || ^7.0.0"
+  }
+}

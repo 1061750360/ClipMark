@@ -1,14 +1,35 @@
 # ClipMark
 Annotate any webpage, copy structured Markdown feedback, and paste it into Codex or Claude Code.
 
+## npm 方式接入（dev 环境）
+
+Web 项目可通过 npm 包 `clipmark` 在 dev server 内嵌标注工具条，无需安装浏览器扩展；生产构建完全不受影响（插件仅在 dev server 生效）。
+
+1. 安装：`npm i -D clipmark`
+2. 配置：
+
+```js
+// vite.config.js
+import clipmark from 'clipmark'
+export default { plugins: [clipmark()] }
+```
+
+3. 启动 dev server 后页面右上角出现工具条。标注数据存在页面自己的 localStorage，复制 Markdown 的方式与扩展一致。Webpack 项目暂不支持自动注入，可手动在开发页面引入三个脚本（`settings.js` → `core.js` → `adapter-local.js`，顺序固定）。
+
+npm 包源码与扩展共享：`extension/core.js` 为单一事实源，`npm publish` 时由 prepack 钩子自动同步到 `packages/clipmark/`。npm 模式与扩展模式的标注存储相互独立（各自宿主）。
+
 ## 目录结构
 
 ```
 ClipMark/
 ├── extension/        # 扩展本体：core.js 共享核心 + pins.js / adapter-local.js 宿主适配器 + 设置页
+├── packages/clipmark/  # npm 包：prepack 时自动从 extension/ 同步源文件 + Vite 插件（dev-only）
+├── scripts/          # 包同步等辅助脚本
 ├── test/
 │   ├── demo.html     # 演示页，双击即可试用，无需安装扩展
-│   └── test.cjs      # Playwright 回归测试
+│   ├── test.cjs      # Playwright 回归测试（扩展模式）
+│   ├── npm-smoke.cjs # npm 接入冒烟测试（需先启动 npm-demo 的 dev server）
+│   └── npm-demo/     # npm 接入最小示例项目
 └── README.md
 ```
 

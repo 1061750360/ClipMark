@@ -1,0 +1,35 @@
+{
+  "name": "clipmark",
+  "version": "0.4.0",
+  "description": "Embed the ClipMark annotation toolbar into your dev server: annotate any page, copy structured Markdown feedback for Codex / Claude Code.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "directory": "packages/clipmark"
+  },
+  "type": "commonjs",
+  "main": "vite.js",
+  "files": [
+    "vite.js",
+    "core.js",
+    "settings.js",
+    "adapter-local.js",
+    "LICENSE"
+  ],
+  "scripts": {
+    "prepack": "node ../../scripts/sync-package.mjs"
+  },
+  "keywords": [
+    "vite",
+    "vite-plugin",
+    "annotation",
+    "feedback",
+    "devtools",
+    "testing",
+    "claude",
+    "codex"
+  ],
+  "engines": {
+    "node": ">=18"
+  }
+}
